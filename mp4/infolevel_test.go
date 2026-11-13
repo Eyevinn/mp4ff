@@ -38,6 +38,9 @@ func TestMoreInfoLevel(t *testing.T) {
 	}
 	stts := f.Moov.Trak.Mdia.Minf.Stbl.Stts
 	spherical := sphericalUUIDBox(t)
+	// The QuickTime terminator atom has the type of four zero bytes and no payload.
+	terminator := mp4.CreateUnknownBox("\x00\x00\x00\x00", 8, nil)
+	unknown := mp4.CreateUnknownBox("abcd", 10, []byte{1, 2})
 	cases := []struct {
 		desc   string
 		box    mp4.Box
@@ -55,6 +58,9 @@ func TestMoreInfoLevel(t *testing.T) {
 		{"spherical uuid at level 1", spherical, "uuid:1", 2},
 		{"spherical uuid with all:1", spherical, "all:1", 2},
 		{"spherical uuid at level 2", spherical, "uuid:2", 0},
+		{"unknown box without payload", terminator, "", 0},
+		{"unknown box with payload", unknown, "", 1},
+		{"unknown box with payload at level 1", unknown, "abcd:1", 0},
 	}
 	for _, c := range cases {
 		t.Run(c.desc, func(t *testing.T) {
