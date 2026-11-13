@@ -78,7 +78,7 @@ func (b *UnknownBox) Info(w io.Writer, specificBoxLevels, indent, indentStep str
 	bd := newInfoDumper(w, indent, b, -1, 0)
 	bd.write(" - not implemented or unknown box")
 	level := getInfoLevel(b, specificBoxLevels)
-	if level > 0 {
+	if level > 0 && len(b.notDecoded) > 0 {
 		bd.write(" - %s", hex.EncodeToString(b.notDecoded))
 	}
 
