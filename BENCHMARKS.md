@@ -47,24 +47,6 @@ The allocations are the heap allocations inside the benchmark loop. Most benchma
 
 ## Results
 
-### Fragment splitting (unreleased)
-
-`MediaSegment.Fragmentify` reserves the first batch of each output's sample table and copied payload,
-and reuses sample scratch storage across input fragments. Local runs on committed `mp4/testdata/1.m4s`,
-Go 1.27.4, linux/amd64, 16 interleaved pairs with 200 ms per benchmark:
-
-| Benchmark | Base median (ns/op) | Patched median (ns/op) | Paired change (bounds, n=16) |
-|---|---:|---:|---|
-| `Fragmentify/single` | 30,239.5 | 9,573.5 | −68.9% (−82.9% to −62.7%) |
-| `Fragmentify/split` | 27,743.5 | 12,612.5 | −54.4% (−71.4% to −50.1%) |
-
-For `single`, allocated bytes fell from 109,080 to 29,480 B/op and allocations from 33 to 20 per call.
-For `split`, they fell from 72,088 to 32,376 B/op and from 106 to 76 allocations per call.
-The time bounds are sequential paired-median bounds scaled by the base median, not benchstat intervals.
-An output spanning input fragments reserves only its first batch; later batches use ordinary append growth.
-Peak RSS and production savings were not measured.
-
-
 ### Current
 
 Master at 0558cfb, Go 1.27.3, Apple M4 Pro, n=6:
@@ -79,6 +61,17 @@ Master at 0558cfb, Go 1.27.3, Apple M4 Pro, n=6:
 | `EncodeFileSW/prog_8s.mp4` | 12.5 µs | 64 B | 1 |
 | `EncodeFile/1.m4s` | 809 ns | 88 B | 2 |
 | `EncodeFile/prog_8s.mp4` | 12.1 µs | 8.7 KiB | 88 |
+
+### Fragment splitting (unreleased)
+
+`MediaSegment.Fragmentify` reserves room in the sample table and the copied payload of each output fragment for the
+samples it takes from the input fragment in which it starts, and reuses its sample scratch storage across input
+fragments. Go 1.27.4, linux/amd64, medians of 16 interleaved runs:
+
+| Benchmark | time | bytes | allocations |
+|---|---|---|---|
+| `Fragmentify/single` | 30.2 µs → 9.6 µs | 106.5 KiB → 28.8 KiB | 33 → 20 |
+| `Fragmentify/split` | 27.7 µs → 12.6 µs | 70.4 KiB → 31.6 KiB | 106 → 76 |
 
 ### Box payloads read into one buffer (v0.62.0)
 
