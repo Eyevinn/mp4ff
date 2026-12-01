@@ -564,6 +564,15 @@ func readPayload(r io.Reader, n uint64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(r, int64(min(n, math.MaxInt64))))
 }
 
+// checkEmptyPayload returns an error if a box that has no payload has payload bytes. It reads nothing, so decoders
+// of empty boxes from an io.Reader use it to reject a payload that they would otherwise leave unread.
+func checkEmptyPayload(h BoxHeader) error {
+	if n := h.Size - uint64(h.Hdrlen); n != 0 {
+		return fmt.Errorf("payload of %d bytes in an empty box", n)
+	}
+	return nil
+}
+
 // readBoxBody reads complete box body. Returns error if not possible
 func readBoxBody(r io.Reader, h BoxHeader) ([]byte, error) {
 	hdrLen := uint64(h.Hdrlen)

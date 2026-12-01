@@ -310,6 +310,9 @@ func (b *VtteBox) Type() string {
 
 // DecodeVtte - box-specific decode
 func DecodeVtte(hdr BoxHeader, startPos uint64, r io.Reader) (Box, error) {
+	if err := checkEmptyPayload(hdr); err != nil {
+		return nil, err
+	}
 	return &VtteBox{}, nil
 }
 
@@ -355,6 +358,9 @@ func (b *VttnBox) Type() string {
 
 // DecodeVttn - box-specific decode
 func DecodeVttn(hdr BoxHeader, startPos uint64, r io.Reader) (Box, error) {
+	if err := checkEmptyPayload(hdr); err != nil {
+		return nil, err
+	}
 	return &VttnBox{}, nil
 }
 
