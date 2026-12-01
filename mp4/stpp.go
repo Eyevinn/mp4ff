@@ -223,6 +223,9 @@ type TtmnBox struct {
 
 // DecodeTtmn - box-specific decode
 func DecodeTtmn(hdr BoxHeader, startPos uint64, r io.Reader) (Box, error) {
+	if err := checkEmptyPayload(hdr); err != nil {
+		return nil, err
+	}
 	return &TtmnBox{}, nil
 }
 
