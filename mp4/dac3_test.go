@@ -1,6 +1,8 @@
 package mp4_test
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"testing"
 
@@ -38,5 +40,49 @@ func TestGetChannelInfo(t *testing.T) {
 	expectedChanmap := uint16(0xf801)
 	if gotChanmap != expectedChanmap {
 		t.Errorf("got chanmap %d instead of %d", gotChanmap, expectedChanmap)
+	}
+}
+
+func TestDac3PayloadLength(t *testing.T) {
+	for _, tc := range []struct {
+		payloadLen int
+		wantErr    bool
+	}{
+		{payloadLen: 2, wantErr: true},
+		{payloadLen: 3},
+		{payloadLen: 258},
+		{payloadLen: 259, wantErr: true},
+	} {
+		data := make([]byte, 8+tc.payloadLen)
+		binary.BigEndian.PutUint32(data, uint32(len(data)))
+		copy(data[4:8], "dac3")
+		if tc.payloadLen >= 3 {
+			copy(data[len(data)-3:], []byte{0x0c, 0x3d, 0xc0})
+		}
+		for _, path := range []string{"io", "sr"} {
+			var box mp4.Box
+			var err error
+			if path == "io" {
+				box, err = mp4.DecodeBox(0, bytes.NewReader(data))
+			} else {
+				box, err = mp4.DecodeBoxSR(0, bits.NewFixedSliceReader(data))
+			}
+			if tc.wantErr {
+				if err == nil {
+					t.Errorf("%s: %d-byte payload: no error", path, tc.payloadLen)
+				}
+				continue
+			}
+			if err != nil {
+				t.Errorf("%s: %d-byte payload: %v", path, tc.payloadLen, err)
+				continue
+			}
+			if box.Size() != uint64(len(data)) {
+				t.Errorf("%s: %d-byte payload: size %d instead of %d", path, tc.payloadLen, box.Size(), len(data))
+			}
+			if acmod := box.(*mp4.Dac3Box).ACMod; acmod != 7 {
+				t.Errorf("%s: %d-byte payload: acmod %d instead of 7", path, tc.payloadLen, acmod)
+			}
+		}
 	}
 }

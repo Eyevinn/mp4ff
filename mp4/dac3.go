@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 
 	"github.com/Eyevinn/mp4ff/bits"
@@ -50,7 +51,8 @@ var AC3BitrateCodesKbps = []uint16{
 }
 
 // Dac3Box - AC3SpecificBox from ETSI TS 102 366 V1.4.1 F.4 (2017)
-// Extra b
+//
+// Its payload is 3 bytes. Some files have zero bytes before them, which InitialZeroes counts, up to 255.
 type Dac3Box struct {
 	FSCod         byte
 	BSID          byte
@@ -81,6 +83,9 @@ func DecodeDac3SR(hdr BoxHeader, startPos uint64, sr bits.SliceReader) (Box, err
 }
 
 func decodeDac3FromData(data []byte) (Box, error) {
+	if len(data) < 3 || len(data)-3 > math.MaxUint8 {
+		return nil, fmt.Errorf("dac3 payload of %d bytes, must be 3 bytes after at most %d zero bytes", len(data), math.MaxUint8)
+	}
 	b := Dac3Box{}
 	if len(data) > 3 {
 		b.InitialZeroes = byte(len(data) - 3)
