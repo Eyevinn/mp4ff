@@ -536,6 +536,92 @@ func cryptSampleCencBlock(block cipher.Block, sample []byte, iv []byte, subSampl
 	return nil
 }
 
+func cryptSampleCencStream(stream cipher.Stream, block cipher.Block, iv, sample []byte,
+	subSamplePatterns []SubSamplePattern) error {
+	if len(subSamplePatterns) == 0 {
+		if len(sample) > 0 {
+			if stream == nil {
+				stream = cipher.NewCTR(block, iv)
+			}
+			stream.XORKeyStream(sample, sample)
+		}
+		return nil
+	}
+	var pos uint32
+	j := 0
+	if stream == nil {
+		// Find the first protected range before creating a fresh stream.
+		for ; j < len(subSamplePatterns); j++ {
+			start, end, err := subSampleRange(len(sample), pos, j, subSamplePatterns[j])
+			if err != nil {
+				return err
+			}
+			pos = end
+			if end > start {
+				stream = cipher.NewCTR(block, iv)
+				stream.XORKeyStream(sample[start:end], sample[start:end])
+				j++
+				break
+			}
+		}
+	}
+	for ; j < len(subSamplePatterns); j++ {
+		start, end, err := subSampleRange(len(sample), pos, j, subSamplePatterns[j])
+		if err != nil {
+			return err
+		}
+		if end > start {
+			stream.XORKeyStream(sample[start:end], sample[start:end])
+		}
+		pos = end
+	}
+	return nil
+}
+
+// sampleCipher holds the CBC or CTR mode selected by the encryption scheme.
+// A CTR stream is reused only when the next sample starts at exactly the
+// block-aligned counter supplied by the caller.
+type sampleCipher struct {
+	mode        any
+	streamBytes uint64
+}
+
+func (c *sampleCipher) cryptCenc(block cipher.Block, nextIV *[16]byte, sample, iv []byte, patterns []SubSamplePattern) error {
+	protected := uint64(len(sample))
+	if len(patterns) != 0 {
+		protected = 0
+		for _, p := range patterns {
+			protected += uint64(p.BytesOfProtectedData)
+		}
+	}
+	if protected == 0 {
+		return cryptSampleCencStream(nil, nil, nil, sample, patterns)
+	}
+	stream, _ := c.mode.(cipher.Stream)
+	padding := (16 - c.streamBytes%16) % 16
+	// Samples fit in uint32. Restart well before the standard library's
+	// uint64 stream byte offset could wrap across a long sequence.
+	if stream == nil || !bytes.Equal(nextIV[:], iv) || c.streamBytes+padding >= 1<<63 {
+		stream = cipher.NewCTR(block, iv)
+		c.mode = stream
+		c.streamBytes = 0
+		padding = 0
+	}
+	// Finish a partial block only when another sample actually continues it.
+	if padding != 0 {
+		stream.XORKeyStream(nextIV[:padding], nextIV[:padding])
+		c.streamBytes += padding
+	}
+	if err := cryptSampleCencStream(stream, nil, nil, sample, patterns); err != nil {
+		c.mode = nil
+		return err
+	}
+	c.streamBytes += protected
+	copy(nextIV[:], iv)
+	incrementIVInPlace(nextIV[:], int((protected+15)/16))
+	return nil
+}
+
 // subSampleRange returns the protected byte range [start, end) of the
 // subsample pattern nr (zero-based) starting at pos in sample. An error is
 // returned if the pattern reaches outside the sample, since the byte counts
@@ -970,12 +1056,11 @@ func newAV1ProtectorFactory(av1C *Av1CBox) (sampleProtectorFactory, error) {
 // single goroutine, and only for the fragments of one sequence, fed in decode order. Create a new
 // FragmentEncryptor for each sequence and for each concurrent request.
 type FragmentEncryptor struct {
-	ipd     *InitProtectData
-	block   cipher.Block // AES block for the key, expanded once for the whole sequence
-	iv      []byte
-	iv8Mode bool
-	prot    sampleProtector
-	cbc     cbcMode // reusable CBC encrypter for cbcs, created at first use
+	ipd    *InitProtectData
+	block  cipher.Block // AES block for the key, expanded once for the whole sequence
+	iv     []byte
+	prot   sampleProtector
+	cipher sampleCipher
 
 	// Scratch reused for every fragment
 	samples []FullSample
@@ -1032,7 +1117,7 @@ func (ipd *InitProtectData) NewFragmentEncryptor(key, iv []byte) (*FragmentEncry
 	}
 	ivCopy := make([]byte, len(iv))
 	copy(ivCopy, iv)
-	return &FragmentEncryptor{ipd: ipd, block: block, iv: ivCopy, iv8Mode: iv8Mode, prot: prot}, nil
+	return &FragmentEncryptor{ipd: ipd, block: block, iv: ivCopy, prot: prot}, nil
 }
 
 // IV returns a copy of the next initialization vector. For cenc it advances as fragments are encrypted, so
@@ -1086,6 +1171,11 @@ func (e *FragmentEncryptor) EncryptFragment(f *Fragment) error {
 	// half stays zero. NewCTR copies the IV, so one buffer serves every sample.
 	iv16 := e.iv16[:]
 	clear(iv16)
+	iv8Mode := len(iv) == 8
+	var cbc cbcMode
+	if ipd.Scheme == "cbcs" {
+		cbc, _ = e.cipher.mode.(cbcMode)
+	}
 	for _, fs := range fss {
 		sample := fs.Data
 		start := len(ssps)
@@ -1102,12 +1192,14 @@ func (e *FragmentEncryptor) EncryptFragment(f *Fragment) error {
 			ivStart := len(ivs)
 			ivs = append(ivs, iv...)
 			iv = ivs[ivStart:len(ivs):len(ivs)] // the sample's own copy, kept by senc and saiz
-			ctrIV := iv
-			if e.iv8Mode {
+			if iv8Mode {
 				copy(iv16, iv)
-				ctrIV = iv16
+				// Each sample starts a new counter stream. Create it only at the first protected range.
+				err = cryptSampleCencStream(nil, e.block, iv16, sample, subsamplePatterns)
+			} else {
+				err = e.cipher.cryptCenc(e.block, &e.ivNext, sample, iv, subsamplePatterns)
 			}
-			if err := cryptSampleCencBlock(e.block, sample, ctrIV, subsamplePatterns); err != nil {
+			if err != nil {
 				return fmt.Errorf("crypt sample cenc: %w", err)
 			}
 			// Store IVs in the senc box and advance the IV for the next sample
@@ -1119,24 +1211,25 @@ func (e *FragmentEncryptor) EncryptFragment(f *Fragment) error {
 			}
 			// Advance the IV in scratch; the next sample copies it into ivs
 			next := e.iv16[:len(iv)]
-			if e.iv8Mode {
+			if iv8Mode {
 				next = e.ivNext[:8]
 			}
 			copy(next, iv)
-			if e.iv8Mode {
+			if iv8Mode {
 				incrementIVInPlace(next, 1)
 			} else {
 				incrementIVInPlace(next, nrEncBlocks(subsamplePatterns, len(sample)))
 			}
 			iv = next
 		case "cbcs":
-			if e.cbc == nil {
+			if cbc == nil {
 				if m, ok := cipher.NewCBCEncrypter(e.block, iv).(cbcMode); ok {
-					e.cbc = m
+					cbc = m
+					e.cipher.mode = m
 				}
 			}
-			if e.cbc != nil {
-				err = cryptSampleCbcsMode(e.cbc, sample, iv, subsamplePatterns, ipd.Tenc)
+			if cbc != nil {
+				err = cryptSampleCbcsMode(cbc, sample, iv, subsamplePatterns, ipd.Tenc)
 			} else {
 				err = cryptSampleCbcs(dirEnc, sample, e.block, iv, subsamplePatterns, ipd.Tenc)
 			}
