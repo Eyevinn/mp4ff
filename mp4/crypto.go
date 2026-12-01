@@ -536,6 +536,91 @@ func cryptSampleCencBlock(block cipher.Block, sample []byte, iv []byte, subSampl
 	return nil
 }
 
+func cryptSampleCencStream(stream cipher.Stream, block cipher.Block, iv, sample []byte,
+	subSamplePatterns []SubSamplePattern) error {
+	if len(subSamplePatterns) == 0 {
+		if len(sample) > 0 {
+			if stream == nil {
+				stream = cipher.NewCTR(block, iv)
+			}
+			stream.XORKeyStream(sample, sample)
+		}
+		return nil
+	}
+	var pos uint32
+	j := 0
+	if stream == nil {
+		// Find the first protected range before creating a fresh stream.
+		for ; j < len(subSamplePatterns); j++ {
+			start, end, err := subSampleRange(len(sample), pos, j, subSamplePatterns[j])
+			if err != nil {
+				return err
+			}
+			pos = end
+			if end > start {
+				stream = cipher.NewCTR(block, iv)
+				stream.XORKeyStream(sample[start:end], sample[start:end])
+				j++
+				break
+			}
+		}
+	}
+	for ; j < len(subSamplePatterns); j++ {
+		start, end, err := subSampleRange(len(sample), pos, j, subSamplePatterns[j])
+		if err != nil {
+			return err
+		}
+		if end > start {
+			stream.XORKeyStream(sample[start:end], sample[start:end])
+		}
+		pos = end
+	}
+	return nil
+}
+
+// cencCipher holds the CTR stream for contiguous sample counters.
+// A CTR stream is reused only when the next sample starts at exactly the
+// block-aligned counter supplied by the caller.
+type cencCipher struct {
+	stream      cipher.Stream
+	streamBytes uint64
+	discard     [16]byte
+}
+
+func (c *cencCipher) cryptCenc(block cipher.Block, nextIV *[16]byte, sample, iv []byte, patterns []SubSamplePattern) error {
+	protected := uint64(len(sample))
+	if len(patterns) != 0 {
+		protected = 0
+		for _, p := range patterns {
+			protected += uint64(p.BytesOfProtectedData)
+		}
+	}
+	if protected == 0 {
+		return cryptSampleCencStream(nil, nil, nil, sample, patterns)
+	}
+	stream := c.stream
+	padding := (16 - c.streamBytes%16) % 16
+	if stream == nil || !bytes.Equal(nextIV[:], iv) {
+		stream = cipher.NewCTR(block, iv)
+		c.stream = stream
+		c.streamBytes = 0
+		padding = 0
+	}
+	// Finish a partial block only when another sample actually continues it.
+	if padding != 0 {
+		stream.XORKeyStream(c.discard[:padding], c.discard[:padding])
+		c.streamBytes += padding
+	}
+	if err := cryptSampleCencStream(stream, nil, nil, sample, patterns); err != nil {
+		c.stream = nil
+		return err
+	}
+	c.streamBytes += protected
+	copy(nextIV[:], iv)
+	incrementIVInPlace(nextIV[:], int((protected+15)/16))
+	return nil
+}
+
 // subSampleRange returns the protected byte range [start, end) of the
 // subsample pattern nr (zero-based) starting at pos in sample. An error is
 // returned if the pattern reaches outside the sample, since the byte counts
@@ -976,6 +1061,7 @@ type FragmentEncryptor struct {
 	iv8Mode bool
 	prot    sampleProtector
 	cbc     cbcMode // reusable CBC encrypter for cbcs, created at first use
+	cenc    cencCipher
 
 	// Scratch reused for every fragment
 	samples []FullSample
@@ -1102,12 +1188,14 @@ func (e *FragmentEncryptor) EncryptFragment(f *Fragment) error {
 			ivStart := len(ivs)
 			ivs = append(ivs, iv...)
 			iv = ivs[ivStart:len(ivs):len(ivs)] // the sample's own copy, kept by senc and saiz
-			ctrIV := iv
 			if e.iv8Mode {
 				copy(iv16, iv)
-				ctrIV = iv16
+				// Each sample starts a new counter stream. Create it only at the first protected range.
+				err = cryptSampleCencStream(nil, e.block, iv16, sample, subsamplePatterns)
+			} else {
+				err = e.cenc.cryptCenc(e.block, &e.ivNext, sample, iv, subsamplePatterns)
 			}
-			if err := cryptSampleCencBlock(e.block, sample, ctrIV, subsamplePatterns); err != nil {
+			if err != nil {
 				return fmt.Errorf("crypt sample cenc: %w", err)
 			}
 			// Store IVs in the senc box and advance the IV for the next sample
