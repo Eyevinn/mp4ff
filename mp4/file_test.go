@@ -2,7 +2,9 @@ package mp4_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
+	"math"
 	"os"
 	"path"
 	"slices"
@@ -1048,6 +1050,96 @@ func TestUpdateSidxValues(t *testing.T) {
 			}
 		})
 	}
+}
+
+// withLastMdatSize returns the file with a new size in the header of its last mdat box,
+// which is the last box of the file.
+func withLastMdatSize(t *testing.T, data []byte, size uint32) []byte {
+	t.Helper()
+	f, err := mp4.DecodeFile(bytes.NewReader(data), mp4.WithDecodeMode(mp4.DecModeLazyMdat))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastSeg := f.Segments[len(f.Segments)-1]
+	mdat := lastSeg.Fragments[len(lastSeg.Fragments)-1].Mdat
+	if mdat.StartPos+mdat.Size() != uint64(len(data)) {
+		t.Fatal("the last mdat box is not the last box of the file")
+	}
+	out := bytes.Clone(data)
+	binary.BigEndian.PutUint32(out[mdat.StartPos:], size)
+	return out
+}
+
+// TestUpdateSidxSegmentTooLarge checks that UpdateSidx returns an error for a segment whose
+// size or duration does not fit a sidx box, and neither adds a sidx box nor changes one.
+func TestUpdateSidxSegmentTooLarge(t *testing.T) {
+	for _, file := range []string{"v300_multiple_segments.mp4", "bbb5s_aac_sidx.mp4"} {
+		t.Run("size, "+file, func(t *testing.T) {
+			data, err := os.ReadFile("testdata/" + file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The last segment gets an mdat box of 2^31 bytes, of which the file has only the start.
+			f, err := mp4.DecodeFile(bytes.NewReader(withLastMdatSize(t, data, 1<<31)), mp4.WithDecodeMode(mp4.DecModeLazyMdat))
+			if err != nil {
+				t.Fatal(err)
+			}
+			layout, err := f.SegmentLayout()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if last := layout.Segments[len(layout.Segments)-1]; last.Size <= 1<<31 {
+				t.Fatalf("last segment has %d bytes, want more than 2^31", last.Size)
+			}
+			var before *mp4.SidxBox
+			if f.Sidx != nil {
+				sidx := *f.Sidx
+				sidx.SidxRefs = slices.Clone(sidx.SidxRefs)
+				before = &sidx
+			}
+			err = f.UpdateSidx(true, true)
+			wantErr := fmt.Sprintf("segment %d has", len(layout.Segments))
+			if err == nil || !strings.Contains(err.Error(), wantErr) || !strings.Contains(err.Error(), "bytes") {
+				t.Errorf("error %v, want one with %q about its bytes", err, wantErr)
+			}
+			if diff := deep.Equal(f.Sidx, before); diff != nil {
+				t.Errorf("sidx changed: %v", diff)
+			}
+		})
+	}
+	t.Run("duration", func(t *testing.T) {
+		var buf bytes.Buffer
+		init := mp4.CreateEmptyInit()
+		init.AddEmptyTrack(90000, "video", "und")
+		if err := init.Encode(&buf); err != nil {
+			t.Fatal(err)
+		}
+		frag, err := mp4.CreateFragment(1, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := uint64(0); i < 2; i++ {
+			frag.AddFullSample(mp4.FullSample{
+				Sample:     mp4.Sample{Flags: mp4.SyncSampleFlags, Dur: math.MaxUint32, Size: 4},
+				DecodeTime: i * math.MaxUint32,
+				Data:       make([]byte, 4),
+			})
+		}
+		if err := frag.Encode(&buf); err != nil {
+			t.Fatal(err)
+		}
+		f, err := mp4.DecodeFile(bytes.NewReader(buf.Bytes()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = f.UpdateSidx(true, true)
+		if err == nil || !strings.Contains(err.Error(), "segment 1 has the duration 8589934590") {
+			t.Errorf("error %v, want one about the duration of segment 1", err)
+		}
+		if f.Sidx != nil {
+			t.Error("a sidx box was added")
+		}
+	})
 }
 
 func TestEmptyMdat(t *testing.T) {

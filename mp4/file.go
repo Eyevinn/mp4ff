@@ -874,6 +874,9 @@ func (f *File) CopySampleData(w io.Writer, rs io.ReadSeeker, trak *TrakBox,
 // [File.SegmentLayout], so the times come from its reference track: the first video track,
 // or else the first audio track, or else the first track.
 //
+// UpdateSidx returns an error, and does not change the file, if a segment has more than
+// 2^31-1 bytes or a duration of more than 2^32-1, which a sidx box cannot hold.
+//
 // A file without sidx box gets one before its first media segment if addIfNotExists is set,
 // and is not changed otherwise. The earliest presentation time is the presentation time of
 // the first sample of the first segment if nonZeroEPT is set, and 0 otherwise.
@@ -913,7 +916,9 @@ func (f *File) UpdateSidx(addIfNotExists, nonZeroEPT bool) error {
 	} else {
 		sidx = &SidxBox{}
 	}
-	fillSidx(sidx, layout, nonZeroEPT)
+	if err := fillSidx(sidx, layout, nonZeroEPT); err != nil {
+		return err
+	}
 	if !exists {
 		err = insertSidx(f, sidx)
 		if err != nil {
@@ -940,8 +945,30 @@ func findReferenceTrak(initSeg *InitSegment) (*TrakBox, error) {
 	return initSeg.Moov.Traks[0], nil
 }
 
-// fillSidx sets the values of a sidx box for the media segments of layout.
-func fillSidx(sidx *SidxBox, layout *SegmentLayout, nonZeroEPT bool) {
+// maxSidxReferencedSize is the largest size that a reference of a sidx box can hold, in 31 bits.
+const maxSidxReferencedSize = 1<<31 - 1
+
+// fillSidx sets the values of a sidx box for the media segments of layout. It returns an
+// error, and leaves the box as it is, if the size or the duration of a segment does not
+// fit a reference of a sidx box.
+func fillSidx(sidx *SidxBox, layout *SegmentLayout, nonZeroEPT bool) error {
+	refs := make([]SidxRef, 0, len(layout.Segments))
+	for i, seg := range layout.Segments {
+		if seg.Size > maxSidxReferencedSize {
+			return fmt.Errorf("segment %d has %d bytes, a sidx box holds at most %d for a segment",
+				i+1, seg.Size, maxSidxReferencedSize)
+		}
+		if seg.Duration > math.MaxUint32 {
+			return fmt.Errorf("segment %d has the duration %d, a sidx box holds at most %d for a segment",
+				i+1, seg.Duration, uint32(math.MaxUint32))
+		}
+		refs = append(refs, SidxRef{
+			ReferencedSize:     uint32(seg.Size),
+			SubSegmentDuration: uint32(seg.Duration),
+			StartsWithSAP:      1,
+			SAPType:            1,
+		})
+	}
 	ept := uint64(0)
 	if nonZeroEPT {
 		ept = layout.Segments[0].PresentationTime
@@ -951,16 +978,8 @@ func fillSidx(sidx *SidxBox, layout *SegmentLayout, nonZeroEPT bool) {
 	sidx.ReferenceID = 1
 	sidx.EarliestPresentationTime = ept
 	sidx.FirstOffset = 0
-	sidx.SidxRefs = make([]SidxRef, 0, len(layout.Segments))
-
-	for _, seg := range layout.Segments {
-		sidx.SidxRefs = append(sidx.SidxRefs, SidxRef{
-			ReferencedSize:     uint32(seg.Size),
-			SubSegmentDuration: uint32(seg.Duration),
-			StartsWithSAP:      1,
-			SAPType:            1,
-		})
-	}
+	sidx.SidxRefs = refs
+	return nil
 }
 
 func insertSidx(inFile *File, sidx *SidxBox) error {
