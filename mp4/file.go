@@ -869,6 +869,17 @@ func (f *File) CopySampleData(w io.Writer, rs io.ReadSeeker, trak *TrakBox,
 	return nil
 }
 
+// UpdateSidx fills in the first sidx box of a fragmented file, with one reference for each
+// media segment. The sizes and durations of the segments and the timescale are those of
+// [File.SegmentLayout], so the times come from its reference track: the first video track,
+// or else the first audio track, or else the first track.
+//
+// UpdateSidx returns an error, and does not change the file, if a segment has more than
+// 2^31-1 bytes or a duration of more than 2^32-1, which a sidx box cannot hold.
+//
+// A file without sidx box gets one before its first media segment if addIfNotExists is set,
+// and is not changed otherwise. The earliest presentation time is the presentation time of
+// the first sample of the first segment if nonZeroEPT is set, and 0 otherwise.
 func (f *File) UpdateSidx(addIfNotExists, nonZeroEPT bool) error {
 
 	if !f.IsFragmented() {
@@ -880,8 +891,7 @@ func (f *File) UpdateSidx(addIfNotExists, nonZeroEPT bool) error {
 		return fmt.Errorf("input file does not have an init segment")
 	}
 
-	segs := f.Segments
-	if len(segs) == 0 {
+	if len(f.Segments) == 0 {
 		return fmt.Errorf("input file does not have any media segments")
 	}
 	exists := f.Sidx != nil
@@ -892,23 +902,12 @@ func (f *File) UpdateSidx(addIfNotExists, nonZeroEPT bool) error {
 	if initSeg.Moov == nil || initSeg.Moov.Mvex == nil {
 		return fmt.Errorf("init segment does not have moov/mvex boxes")
 	}
-	refTrak, err := findReferenceTrak(initSeg)
+	layout, err := f.SegmentLayout()
 	if err != nil {
 		return err
 	}
-	if refTrak.Tkhd == nil {
-		return fmt.Errorf("reference track has no tkhd box")
-	}
-	if refTrak.Mdia == nil || refTrak.Mdia.Mdhd == nil {
-		return fmt.Errorf("reference track has no mdhd box")
-	}
-	trex, ok := initSeg.Moov.Mvex.GetTrex(refTrak.Tkhd.TrackID)
-	if !ok {
-		return fmt.Errorf("no trex box found for track %d", refTrak.Tkhd.TrackID)
-	}
-	segDatas, err := findSegmentData(segs, refTrak, trex)
-	if err != nil {
-		return fmt.Errorf("failed to find segment data: %w", err)
+	if _, ok := initSeg.Moov.Mvex.GetTrex(layout.TrackID); !ok {
+		return fmt.Errorf("no trex box found for track %d", layout.TrackID)
 	}
 
 	var sidx *SidxBox
@@ -917,9 +916,11 @@ func (f *File) UpdateSidx(addIfNotExists, nonZeroEPT bool) error {
 	} else {
 		sidx = &SidxBox{}
 	}
-	fillSidx(sidx, refTrak, segDatas, nonZeroEPT)
+	if err := fillSidx(sidx, layout, nonZeroEPT); err != nil {
+		return err
+	}
 	if !exists {
-		err = insertSidx(f, segDatas, sidx)
+		err = insertSidx(f, sidx)
 		if err != nil {
 			return fmt.Errorf("failed to insert sidx box: %w", err)
 		}
@@ -944,79 +945,44 @@ func findReferenceTrak(initSeg *InitSegment) (*TrakBox, error) {
 	return initSeg.Moov.Traks[0], nil
 }
 
-type segData struct {
-	startPos         uint64
-	presentationTime uint64
-	baseDecodeTime   uint64
-	dur              uint32
-	size             uint32
-}
+// maxSidxReferencedSize is the largest size that a reference of a sidx box can hold, in 31 bits.
+const maxSidxReferencedSize = 1<<31 - 1
 
-// findSegmentData returns a slice of segment media data using a reference track.
-func findSegmentData(segs []*MediaSegment, refTrak *TrakBox, trex *TrexBox) ([]segData, error) {
-	segDatas := make([]segData, 0, len(segs))
-	for _, seg := range segs {
-		var firstCompositionTimeOffest int64
-		dur := uint32(0)
-		var baseTime uint64
-		for fIdx, frag := range seg.Fragments {
-			for _, traf := range frag.Moof.Trafs {
-				tfhd := traf.Tfhd
-				if tfhd.TrackID == refTrak.Tkhd.TrackID { // Find track that gives sidx time values
-					// Without tfdt, the base time is left at 0. Only the first segment's time is used, and the
-					// first fragment of a track starts at 0 when the moov has no samples.
-					if fIdx == 0 && traf.Tfdt != nil {
-						baseTime = traf.Tfdt.BaseMediaDecodeTime()
-					}
-					for i, trun := range traf.Truns {
-						trun.AddSampleDefaultValues(tfhd, trex)
-						samples := trun.GetSamples()
-						for j, sample := range samples {
-							if fIdx == 0 && i == 0 && j == 0 {
-								firstCompositionTimeOffest = int64(sample.CompositionTimeOffset)
-							}
-							dur += sample.Dur
-						}
-					}
-				}
-			}
+// fillSidx sets the values of a sidx box for the media segments of layout. It returns an
+// error, and leaves the box as it is, if the size or the duration of a segment does not
+// fit a reference of a sidx box.
+func fillSidx(sidx *SidxBox, layout *SegmentLayout, nonZeroEPT bool) error {
+	refs := make([]SidxRef, 0, len(layout.Segments))
+	for i, seg := range layout.Segments {
+		if seg.Size > maxSidxReferencedSize {
+			return fmt.Errorf("segment %d has %d bytes, a sidx box holds at most %d for a segment",
+				i+1, seg.Size, maxSidxReferencedSize)
 		}
-		sd := segData{
-			startPos:         seg.StartPos,
-			presentationTime: uint64(int64(baseTime) + firstCompositionTimeOffest),
-			baseDecodeTime:   baseTime,
-			dur:              dur,
-			size:             uint32(seg.Size()),
+		if seg.Duration > math.MaxUint32 {
+			return fmt.Errorf("segment %d has the duration %d, a sidx box holds at most %d for a segment",
+				i+1, seg.Duration, uint32(math.MaxUint32))
 		}
-		segDatas = append(segDatas, sd)
-	}
-	return segDatas, nil
-}
-
-func fillSidx(sidx *SidxBox, refTrak *TrakBox, segDatas []segData, nonZeroEPT bool) {
-	ept := uint64(0)
-	if nonZeroEPT {
-		ept = segDatas[0].presentationTime
-	}
-	sidx.Version = 1
-	sidx.Timescale = refTrak.Mdia.Mdhd.Timescale
-	sidx.ReferenceID = 1
-	sidx.EarliestPresentationTime = ept
-	sidx.FirstOffset = 0
-	sidx.SidxRefs = make([]SidxRef, 0, len(segDatas))
-
-	for _, segData := range segDatas {
-		size := segData.size
-		sidx.SidxRefs = append(sidx.SidxRefs, SidxRef{
-			ReferencedSize:     size,
-			SubSegmentDuration: segData.dur,
+		refs = append(refs, SidxRef{
+			ReferencedSize:     uint32(seg.Size),
+			SubSegmentDuration: uint32(seg.Duration),
 			StartsWithSAP:      1,
 			SAPType:            1,
 		})
 	}
+	ept := uint64(0)
+	if nonZeroEPT {
+		ept = layout.Segments[0].PresentationTime
+	}
+	sidx.Version = 1
+	sidx.Timescale = layout.Timescale
+	sidx.ReferenceID = 1
+	sidx.EarliestPresentationTime = ept
+	sidx.FirstOffset = 0
+	sidx.SidxRefs = refs
+	return nil
 }
 
-func insertSidx(inFile *File, segDatas []segData, sidx *SidxBox) error {
+func insertSidx(inFile *File, sidx *SidxBox) error {
 	// insert sidx box before first media segment
 	// TODO. Handle case where startPos is not reliable. Maybe first box of first segment
 	firstMediaBox, err := inFile.Segments[0].FirstBox()
