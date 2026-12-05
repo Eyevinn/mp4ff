@@ -86,3 +86,26 @@ func TestDac3PayloadLength(t *testing.T) {
 		}
 	}
 }
+
+func TestDac3ReservedCodesDoNotPanic(t *testing.T) {
+	// 3-byte payload with FSCod=3 (bits 0..1 = 11) and BitRateCode=31 (bits 14..18 = 11111).
+	data := []byte{0x00, 0x00, 0x00, 0x0b, 'd', 'a', 'c', '3', 0xc0, 0x03, 0xe0}
+	box, err := mp4.DecodeBoxSR(0, bits.NewFixedSliceReader(data))
+	if err != nil {
+		t.Fatalf("unexpected decode error: %v", err)
+	}
+	dac3 := box.(*mp4.Dac3Box)
+	if got := dac3.SamplingFrequency(); got != 0 {
+		t.Errorf("SamplingFrequency() = %d, want 0 for reserved fscod", got)
+	}
+	if got := dac3.BitrateBps(); got != 0 {
+		t.Errorf("BitrateBps() = %d, want 0 for reserved bit_rate_code", got)
+	}
+	var info bytes.Buffer
+	if err := dac3.Info(&info, "", "", "  "); err != nil {
+		t.Fatalf("Info() returned error: %v", err)
+	}
+	if got := mp4.GetChannelListFromACMod(8); got != nil {
+		t.Errorf("GetChannelListFromACMod(8) = %v, want nil", got)
+	}
+}
