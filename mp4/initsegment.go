@@ -405,9 +405,12 @@ func (t *TrakBox) SetAACDescriptorFromConfig(asc *aac.AudioSpecificConfig) error
 
 // SetAC3Descriptor  - Modify a TrakBox by adding AC-3 SampleDescriptor
 func (t *TrakBox) SetAC3Descriptor(dac3 *Dac3Box) error {
+	samplingFrequency := dac3.SamplingFrequency()
+	if samplingFrequency == 0 {
+		return fmt.Errorf("dac3: reserved fscod %d", dac3.FSCod)
+	}
 	stsd := t.Mdia.Minf.Stbl.Stsd
 	nrChannels, _ := dac3.ChannelInfo()
-	samplingFrequency := AC3SampleRates[dac3.FSCod]
 
 	ac3 := CreateAudioSampleEntryBox("ac-3",
 		uint16(nrChannels), //  Not to be used, but we set it anyway
@@ -418,10 +421,16 @@ func (t *TrakBox) SetAC3Descriptor(dac3 *Dac3Box) error {
 
 // SetEC3Descriptor  - Modify a TrakBox by adding EC-3 SampleDescriptor
 func (t *TrakBox) SetEC3Descriptor(dec3 *Dec3Box) error {
+	if len(dec3.EC3Subs) == 0 {
+		return fmt.Errorf("dec3: no independent substreams")
+	}
+	fscod := dec3.EC3Subs[0].FSCod
+	samplingFrequency := ac3SampleRate(fscod)
+	if samplingFrequency == 0 {
+		return fmt.Errorf("dec3: reserved fscod %d", fscod)
+	}
 	stsd := t.Mdia.Minf.Stbl.Stsd
 	nrChannels, _ := dec3.ChannelInfo()
-	fscod := dec3.EC3Subs[0].FSCod
-	samplingFrequency := AC3SampleRates[fscod]
 
 	ec3 := CreateAudioSampleEntryBox("ec-3",
 		uint16(nrChannels), //  Not to be used, but we set it anyway

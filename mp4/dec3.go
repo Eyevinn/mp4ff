@@ -188,8 +188,10 @@ func (b *Dec3Box) EncodeSW(sw bits.SliceWriter) error {
 func (b *Dec3Box) Info(w io.Writer, specificBoxLevels, indent, indentStep string) error {
 	bd := newInfoDumper(w, indent, b, -1, 0)
 	bd.write(" - bitrate=%dkbps", b.DataRate)
-	fscod := b.EC3Subs[0].FSCod
-	bd.write(" - sampleRateCode=%d => sampleRate=%d", fscod, AC3SampleRates[fscod])
+	if len(b.EC3Subs) > 0 {
+		fscod := b.EC3Subs[0].FSCod
+		bd.write(" - sampleRateCode=%d => sampleRate=%d", fscod, ac3SampleRate(fscod))
+	}
 	nrChannels, chanmap := b.ChannelInfo()
 	bd.write(" - nrChannels=%d, chanmap=%04x", nrChannels, chanmap)
 	if b.JOCComplexity > 0 {
@@ -204,6 +206,9 @@ func (b *Dec3Box) Info(w io.Writer, specificBoxLevels, indent, indentStep string
 }
 
 func (b *Dec3Box) ChannelInfo() (nrChannels int, chanmap uint16) {
+	if len(b.EC3Subs) == 0 {
+		return 0, 0
+	}
 
 	// All Enhanced AC-3 bit streams shall contain an independent substream
 	// assigned substream ID 0 (E.1.3.1.2)

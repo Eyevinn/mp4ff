@@ -128,7 +128,7 @@ func writeAudioAC3InitSegment(outPath string) error {
 	}
 	dac3 := box.(*mp4.Dac3Box)
 	init := mp4.CreateEmptyInit()
-	samplingRate := mp4.AC3SampleRates[dac3.FSCod]
+	samplingRate := dac3.SamplingFrequency()
 	trak := init.AddEmptyTrack(uint32(samplingRate), "audio", "en")
 	_ = trak.SetAC3Descriptor(dac3)
 	err = writeToFile(init, outPath)

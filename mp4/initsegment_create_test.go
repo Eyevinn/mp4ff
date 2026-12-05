@@ -254,7 +254,7 @@ func createAudioAC3InitSegment() (*mp4.InitSegment, error) {
 	}
 	dac3 := box.(*mp4.Dac3Box)
 	init := mp4.CreateEmptyInit()
-	samplingRate := mp4.AC3SampleRates[dac3.FSCod]
+	samplingRate := dac3.SamplingFrequency()
 	trak := init.AddEmptyTrack(uint32(samplingRate), "audio", "en")
 	err = trak.SetAC3Descriptor(dac3)
 	if err != nil {
@@ -464,5 +464,23 @@ func TestSetAACDescriptorFromConfig(t *testing.T) {
 				t.Error(diff)
 			}
 		})
+	}
+}
+
+func TestSetAC3EC3DescriptorReservedFSCod(t *testing.T) {
+	init := mp4.CreateEmptyInit()
+	trak := init.AddEmptyTrack(48000, "audio", "en")
+	if err := trak.SetAC3Descriptor(&mp4.Dac3Box{FSCod: 3}); err == nil {
+		t.Error("SetAC3Descriptor with fscod 3: expected error")
+	}
+	if err := trak.SetEC3Descriptor(&mp4.Dec3Box{}); err == nil {
+		t.Error("SetEC3Descriptor without substreams: expected error")
+	}
+	dec3 := &mp4.Dec3Box{EC3Subs: []mp4.EC3Sub{{FSCod: 3}}}
+	if err := trak.SetEC3Descriptor(dec3); err == nil {
+		t.Error("SetEC3Descriptor with fscod 3: expected error")
+	}
+	if n := len(trak.Mdia.Minf.Stbl.Stsd.Children); n != 0 {
+		t.Errorf("stsd has %d children after failed calls, want 0", n)
 	}
 }
