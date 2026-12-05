@@ -1,6 +1,7 @@
 package mp4_test
 
 import (
+	"bytes"
 	"encoding/hex"
 	"testing"
 
@@ -128,5 +129,31 @@ func TestDec3JOCComplexity(t *testing.T) {
 				t.Errorf("got chanmap %04x, wanted %04x", gotChanmap, tc.wantedChannelMap)
 			}
 		})
+	}
+}
+
+func TestDec3ReservedAndEmptyDoNotPanic(t *testing.T) {
+	// Valid dec3 box with FSCod=3 (reserved) in its independent substream.
+	dec3Bytes, err := hex.DecodeString("0000000d646563330800e00f00")
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := mp4.DecodeBoxSR(0, bits.NewFixedSliceReader(dec3Bytes))
+	if err != nil {
+		t.Fatalf("unexpected decode error: %v", err)
+	}
+	dec3 := box.(*mp4.Dec3Box)
+	var info bytes.Buffer
+	if err := dec3.Info(&info, "", "", "  "); err != nil {
+		t.Fatalf("Info() returned error: %v", err)
+	}
+
+	empty := &mp4.Dec3Box{}
+	if ch, cm := empty.ChannelInfo(); ch != 0 || cm != 0 {
+		t.Errorf("empty ChannelInfo() = (%d, %04x), want (0, 0000)", ch, cm)
+	}
+	info.Reset()
+	if err := empty.Info(&info, "", "", "  "); err != nil {
+		t.Fatalf("empty Info() returned error: %v", err)
 	}
 }
