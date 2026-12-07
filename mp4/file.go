@@ -355,9 +355,11 @@ func (f *File) AddChild(child Box, boxStartPos uint64) {
 		if len(f.preMoofBoxes) > 0 {
 			fragStart = f.preMoofPos[0]
 		}
+		// A segment without fragment was started by a styp or sidx box, and this moof belongs to it.
 		// A sidx references the first box of a fragment, while a tfra points to its moof
-		if len(f.Segments) == 0 || f.segmentStartsAt(fragStart) ||
-			(fragStart != boxStartPos && f.segmentStartsAt(boxStartPos)) {
+		lastSeg := f.LastSegment()
+		if lastSeg == nil || (len(lastSeg.Fragments) > 0 && (f.segmentStartsAt(fragStart) ||
+			(fragStart != boxStartPos && f.segmentStartsAt(boxStartPos)))) {
 			f.startSegment(fragStart)
 		}
 		frag := &Fragment{StartPos: fragStart, Children: make([]Box, 0, len(f.preMoofBoxes)+2)}
