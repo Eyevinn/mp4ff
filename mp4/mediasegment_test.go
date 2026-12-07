@@ -2,6 +2,7 @@ package mp4_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"io"
 	"os"
 	"strings"
@@ -369,5 +370,64 @@ func TestFragmentifyMissingBoxes(t *testing.T) {
 	}
 	if _, err := f.Segments[0].Fragmentify(90000, trex, 90000); err == nil || !strings.Contains(err.Error(), "mfhd") {
 		t.Errorf("got error %v, want one about mfhd", err)
+	}
+}
+
+// withSidxBoxesAfterStyp returns a copy of data, a sequence of top-level boxes, with nrSidx sidx boxes after
+// each styp box.
+func withSidxBoxesAfterStyp(t *testing.T, data []byte, nrSidx int) []byte {
+	t.Helper()
+	var sidx bytes.Buffer
+	box := &mp4.SidxBox{ReferenceID: 1, Timescale: 1000, SidxRefs: []mp4.SidxRef{{ReferencedSize: 1}}}
+	if err := box.Encode(&sidx); err != nil {
+		t.Fatal(err)
+	}
+	out := make([]byte, 0, len(data))
+	for pos := 0; pos < len(data); {
+		if len(data)-pos < 8 {
+			t.Fatalf("no box header at %d", pos)
+		}
+		size := int(binary.BigEndian.Uint32(data[pos:]))
+		if size < 8 || pos+size > len(data) {
+			t.Fatalf("box at %d has the size %d", pos, size)
+		}
+		out = append(out, data[pos:pos+size]...)
+		if string(data[pos+4:pos+8]) == "styp" {
+			for i := 0; i < nrSidx; i++ {
+				out = append(out, sidx.Bytes()...)
+			}
+		}
+		pos += size
+	}
+	return out
+}
+
+// TestMediaSegmentSizeWithSidxBoxes checks that the size of a segment counts all its sidx boxes.
+func TestMediaSegmentSizeWithSidxBoxes(t *testing.T) {
+	data, err := os.ReadFile("testdata/v300_multiple_segments.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for nrSidx := 0; nrSidx <= 2; nrSidx++ {
+		in := withSidxBoxesAfterStyp(t, data, nrSidx)
+		f, err := mp4.DecodeFile(bytes.NewReader(in))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(f.Segments) != 4 {
+			t.Fatalf("%d sidx boxes: got %d segments, want 4", nrSidx, len(f.Segments))
+		}
+		for i, seg := range f.Segments {
+			if len(seg.Sidxs) != nrSidx {
+				t.Fatalf("segment %d has %d sidx boxes, want %d", i+1, len(seg.Sidxs), nrSidx)
+			}
+			end := uint64(len(in))
+			if i+1 < len(f.Segments) {
+				end = f.Segments[i+1].StartPos
+			}
+			if got, want := seg.Size(), end-seg.StartPos; got != want {
+				t.Errorf("%d sidx boxes: segment %d has the size %d, want %d", nrSidx, i+1, got, want)
+			}
+		}
 	}
 }
