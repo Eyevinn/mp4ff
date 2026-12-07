@@ -530,6 +530,70 @@ func TestDecodeStartOnMoofWithEmsg(t *testing.T) {
 	}
 }
 
+// TestDecodeStartOnMoofWithStyp checks that with DecStartOnMoof, a styp box and the moof box after it are in
+// the same segment, which starts at the styp box, and that a moof box without styp box starts a segment too.
+func TestDecodeStartOnMoofWithStyp(t *testing.T) {
+	data, err := os.ReadFile("testdata/v300_multiple_segments.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The media segments of the file. Each one is a styp, a moof and a mdat box.
+	const stypSize = 24
+	segStarts := []uint64{715, 26307, 62909, 100768}
+	// The same file with only two segments, where the second one has no styp box.
+	oneStyp := append([]byte{}, data[:segStarts[1]]...)
+	oneStyp = append(oneStyp, data[segStarts[1]+stypSize:segStarts[2]]...)
+
+	cases := []struct {
+		desc       string
+		data       []byte
+		wantStarts []uint64
+		wantStyp   []bool
+	}{
+		{
+			desc:       "styp box before each moof box",
+			data:       data,
+			wantStarts: segStarts,
+			wantStyp:   []bool{true, true, true, true},
+		},
+		{
+			desc:       "second moof box without styp box",
+			data:       oneStyp,
+			wantStarts: segStarts[:2],
+			wantStyp:   []bool{true, false},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.desc, func(t *testing.T) {
+			f, err := mp4.DecodeFile(bytes.NewReader(c.data), mp4.WithDecodeFlags(mp4.DecStartOnMoof))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(f.Segments) != len(c.wantStarts) {
+				t.Fatalf("got %d segments, want %d", len(f.Segments), len(c.wantStarts))
+			}
+			for i, seg := range f.Segments {
+				if seg.StartPos != c.wantStarts[i] {
+					t.Errorf("segment %d starts at %d, want %d", i+1, seg.StartPos, c.wantStarts[i])
+				}
+				if hasStyp := seg.Styp != nil; hasStyp != c.wantStyp[i] {
+					t.Errorf("segment %d: has styp box is %t, want %t", i+1, hasStyp, c.wantStyp[i])
+				}
+				if len(seg.Fragments) != 1 {
+					t.Errorf("segment %d has %d fragments, want 1", i+1, len(seg.Fragments))
+				}
+			}
+			var out bytes.Buffer
+			if err := f.Encode(&out); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(out.Bytes(), c.data) {
+				t.Errorf("encoded %d bytes differ from the %d input bytes", out.Len(), len(c.data))
+			}
+		})
+	}
+}
+
 // TestDecodePreMoofBoxesSegmentIndex checks the segment starts of fragments that begin with a prft, when they are
 // found from a sidx, whose references start at the prft, and from the tfra of an ISM file, which points at the moof.
 func TestDecodePreMoofBoxesSegmentIndex(t *testing.T) {
