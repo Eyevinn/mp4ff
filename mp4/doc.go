@@ -34,6 +34,10 @@ For fragmented files, the following high-level attributes are used:
 
 It should be noted that it is sometimes hard to decide what should belong to a Segment or Fragment.
 
+[File.SegmentLayout] gives the byte ranges of the init segment and of the media segments of a decoded
+file, with the decode time, presentation time and duration of each media segment. With it, a server can
+give out the segments one by one from a single file.
+
 All child boxes of container boxes such as [MoofBox] are listed in the Children attribute, but the
 most prominent child boxes have direct links with names which makes it possible to write a path such
 as
