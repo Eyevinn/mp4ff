@@ -1379,6 +1379,31 @@ func TestDecodeFileLazyMdatSizeAboveMaxInt64(t *testing.T) {
 	}
 }
 
+// TestUpdateSidxReferenceID checks that the reference ID of the sidx box is the ID of the reference track:
+// the first video track, or else the first audio track.
+func TestUpdateSidxReferenceID(t *testing.T) {
+	testCases := []struct {
+		desc   string
+		file   string
+		wantID uint32
+	}{
+		{desc: "video track 2", file: "testdata/v300_multiple_segments.mp4", wantID: 2},
+		{desc: "audio track 3 with a sidx box in the file", file: "testdata/bbb5s_aac_sidx.mp4", wantID: 3},
+		{desc: "video track 2 and audio track 1", file: "testdata/prog_8s_dec_dashinit.mp4", wantID: 2},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			f, _ := decodeTestFile(t, tc.file)
+			if err := f.UpdateSidx(true, false); err != nil {
+				t.Fatal(err)
+			}
+			if f.Sidx.ReferenceID != tc.wantID {
+				t.Errorf("got reference ID %d, want %d", f.Sidx.ReferenceID, tc.wantID)
+			}
+		})
+	}
+}
+
 // withBoxRenamed returns a copy of data in which the first occurrence of boxType, which must be the type of a box,
 // is replaced by free, so that the box is missing for the decoder.
 func withBoxRenamed(t *testing.T, data []byte, boxType string) []byte {
