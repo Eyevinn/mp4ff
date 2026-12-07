@@ -303,7 +303,7 @@ func layoutTestFile(t *testing.T) []byte {
 
 // TestSegmentLayoutPresentationTime checks that the presentation time of a segment is the earliest one of its
 // samples, in all its fragments, that it can be negative, and that UpdateSidx writes it as the earliest
-// presentation time.
+// presentation time, or returns an error for a negative one.
 func TestSegmentLayoutPresentationTime(t *testing.T) {
 	testCases := []struct {
 		desc      string
@@ -365,10 +365,20 @@ func TestSegmentLayoutPresentationTime(t *testing.T) {
 			if want := tc.fragments[0][0].DecodeTime; seg.DecodeTime != want {
 				t.Errorf("decode time %d, want %d", seg.DecodeTime, want)
 			}
+			err = f.UpdateSidx(true, true)
 			if tc.want < 0 {
-				return // A sidx box has no negative earliest presentation time
+				if err == nil || !strings.Contains(err.Error(), "negative") {
+					t.Errorf("error %v, want one for a negative time", err)
+				}
+				if f.Sidx != nil {
+					t.Errorf("the file got a sidx box")
+				}
+				if err := f.UpdateSidx(true, false); err != nil || f.Sidx == nil {
+					t.Errorf("without earliest presentation time: error %v, sidx box %v", err, f.Sidx)
+				}
+				return
 			}
-			if err := f.UpdateSidx(true, true); err != nil {
+			if err != nil {
 				t.Fatal(err)
 			}
 			if got := f.Sidx.EarliestPresentationTime; got != uint64(tc.want) {

@@ -877,7 +877,8 @@ func (f *File) CopySampleData(w io.Writer, rs io.ReadSeeker, trak *TrakBox,
 // or else the first audio track, or else the first track.
 //
 // UpdateSidx returns an error, and does not change the file, if a segment has more than
-// 2^31-1 bytes or a duration of more than 2^32-1, which a sidx box cannot hold.
+// 2^31-1 bytes or a duration of more than 2^32-1, which a sidx box cannot hold. It does
+// the same if nonZeroEPT is set and the earliest presentation time is negative.
 //
 // A file without sidx box gets one before its first media segment if addIfNotExists is set,
 // and is not changed otherwise. The earliest presentation time is that of the samples of the
@@ -952,7 +953,8 @@ const maxSidxReferencedSize = 1<<31 - 1
 
 // fillSidx sets the values of a sidx box for the media segments of layout. It returns an
 // error, and leaves the box as it is, if the size or the duration of a segment does not
-// fit a reference of a sidx box.
+// fit a reference of a sidx box, or if the earliest presentation time is asked for and
+// is negative.
 func fillSidx(sidx *SidxBox, layout *SegmentLayout, nonZeroEPT bool) error {
 	refs := make([]SidxRef, 0, len(layout.Segments))
 	for i, seg := range layout.Segments {
@@ -973,7 +975,11 @@ func fillSidx(sidx *SidxBox, layout *SegmentLayout, nonZeroEPT bool) error {
 	}
 	ept := uint64(0)
 	if nonZeroEPT {
-		ept = uint64(layout.Segments[0].PresentationTime)
+		presentationTime := layout.Segments[0].PresentationTime
+		if presentationTime < 0 {
+			return fmt.Errorf("the earliest presentation time is %d, a sidx box holds no negative time", presentationTime)
+		}
+		ept = uint64(presentationTime)
 	}
 	sidx.Version = 1
 	sidx.Timescale = layout.Timescale
