@@ -32,7 +32,7 @@ type AVCPicTimingParams struct {
 	DpbOutputDelayLengthMinus1 uint8
 	// PicStructPresentFlag is pic_struct_present_flag of the SPS VUI.
 	PicStructPresentFlag bool
-	// TimeOffsetLength is time_offset_length of the HRD parameters.
+	// TimeOffsetLength is time_offset_length of the HRD parameters, or 24 if there are none.
 	TimeOffsetLength uint8
 }
 

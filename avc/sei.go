@@ -78,12 +78,14 @@ func DecodeSEIMessage(sd *sei.SEIData, sps *SPS) (sei.SEIMessage, error) {
 }
 
 // picTimingParams returns the values of sps that are needed to decode a pic_timing SEI message.
+// time_offset_length is 24 if there are no HRD parameters, as specified in ISO/IEC 14496-10 E.2.2.
 func picTimingParams(sps *SPS) sei.AVCPicTimingParams {
 	var par sei.AVCPicTimingParams
 	if sps == nil || sps.VUI == nil {
 		return par
 	}
 	par.PicStructPresentFlag = sps.VUI.PicStructPresentFlag
+	par.TimeOffsetLength = 24
 	hrd := sps.VUI.VclHrdParameters
 	if hrd == nil {
 		hrd = sps.VUI.NalHrdParameters

@@ -134,18 +134,19 @@ func TestSEIParsing(t *testing.T) {
 	}
 }
 
+// The NAL units are from x264 with --nal-hrd vbr, which sets pic_struct_present_flag to 0,
+// with --pic-struct, which sets it to 1 and gives no HRD parameters, and with
+// --nal-hrd vbr --pulldown double, which gives HRD parameters and pic_struct 7.
+const (
+	spsHRD       = "6764000dacd94141fa100000030010000003032e480030d40061aa4c30078a14cb"
+	seiHRD       = "0601030010a880"
+	spsPicStruct = "6764000dacd94141fa1000000300100000030329f1429960"
+	seiPicStruct = "0601010480"
+	spsDouble    = "6764000dacd94141fa1000000300100000064e480030d40061aa4d380f8a14cb"
+	seiDouble    = "060104000011c880"
+)
+
 func TestParseSEINaluPicTiming(t *testing.T) {
-	// The NAL units are from x264 with --nal-hrd vbr, which sets pic_struct_present_flag to 0,
-	// with --pic-struct, which sets it to 1 and gives no HRD parameters, and with
-	// --nal-hrd vbr --pulldown double, which gives HRD parameters and pic_struct 7.
-	const (
-		spsHRD       = "6764000dacd94141fa100000030010000003032e480030d40061aa4c30078a14cb"
-		seiHRD       = "0601030010a880"
-		spsPicStruct = "6764000dacd94141fa1000000300100000030329f1429960"
-		seiPicStruct = "0601010480"
-		spsDouble    = "6764000dacd94141fa1000000300100000064e480030d40061aa4d380f8a14cb"
-		seiDouble    = "060104000011c880"
-	)
 	testCases := []struct {
 		desc      string
 		spsHex    string
@@ -169,11 +170,14 @@ func TestParseSEINaluPicTiming(t *testing.T) {
 			},
 		},
 		{
-			desc:      "pic_struct_present_flag 1 and no HRD parameters",
-			spsHex:    spsPicStruct,
-			fullVUI:   true,
-			seiHex:    seiPicStruct,
-			wantedSEI: &sei.PicTimingAvcSEI{Clocks: []sei.ClockTSAvc{{}}},
+			desc:    "pic_struct_present_flag 1 and no HRD parameters",
+			spsHex:  spsPicStruct,
+			fullVUI: true,
+			seiHex:  seiPicStruct,
+			wantedSEI: &sei.PicTimingAvcSEI{
+				TimeOffsetLength: 24,
+				Clocks:           []sei.ClockTSAvc{{TimeOffsetLength: 24}},
+			},
 		},
 		{
 			desc:    "HRD parameters and frame doubling",
@@ -223,6 +227,46 @@ func TestParseSEINaluPicTiming(t *testing.T) {
 				t.Error(diff)
 			}
 		})
+	}
+}
+
+// TestParseSEINaluPicTimingTimeOffset checks that the time_offset of a pic_timing message is read
+// with 24 bits, the time_offset_length of an SPS without HRD parameters.
+func TestParseSEINaluPicTimingTimeOffset(t *testing.T) {
+	spsBytes, err := hex.DecodeString(spsPicStruct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sps, err := avc.ParseSPSNALUnit(spsBytes, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &sei.PicTimingAvcSEI{
+		TimeOffsetLength: 24,
+		Clocks: []sei.ClockTSAvc{{
+			ClockTimeStampFlag: true,
+			FullTimeStampFlag:  true,
+			NFrames:            5,
+			Seconds:            10,
+			Minutes:            20,
+			Hours:              1,
+			TimeOffsetLength:   24,
+			TimeOffsetValue:    -3,
+		}},
+	}
+	nalu, err := avc.CreateSEINalu([]sei.SEIMessage{want})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := avc.ParseSEINalu(nalu, sps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("got %d messages, want 1", len(msgs))
+	}
+	if diff := deep.Equal(msgs[0], want); diff != nil {
+		t.Error(diff)
 	}
 }
 
