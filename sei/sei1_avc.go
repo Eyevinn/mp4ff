@@ -100,13 +100,13 @@ func decodePicTimingAvcSEI(sd *SEIData, cbpDbpDelay *CbpDbpDelay, picStructPrese
 	}
 
 	pictStruct := uint8(br.Read(4))
-	var numClockTS int
-	switch {
-	case pictStruct <= 2:
+	var numClockTS int // NumClockTS in Table D-1
+	switch pictStruct {
+	case 0, 1, 2:
 		numClockTS = 1
-	case pictStruct <= 4:
+	case 3, 4, 7:
 		numClockTS = 2
-	case pictStruct <= 8:
+	case 5, 6, 8:
 		numClockTS = 3
 	default:
 		return nil, fmt.Errorf("unknown pict_struct value %d", pictStruct)
