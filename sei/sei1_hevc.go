@@ -1,7 +1,6 @@
 package sei
 
 import (
-	"bytes"
 	"fmt"
 
 	"github.com/Eyevinn/mp4ff/bits"
@@ -41,9 +40,10 @@ type HEVCFrameFieldInfo struct {
 	DuplicateFlag  bool  `json:"DuplicateFlag,omitempty"` // 1bit
 }
 
+// DecodePicTimingHevcSEI decodes an HEVC SEI message 1 PicTiming from its RBSP payload,
+// with the parameters from the SPS in exPar.
 func DecodePicTimingHevcSEI(sd *SEIData, exPar HEVCPicTimingParams) (SEIMessage, error) {
-	buf := bytes.NewBuffer(sd.Payload())
-	br := bits.NewEBSPReader(buf)
+	br := bits.NewReaderFromSlice(sd.Payload())
 	pt := PicTimingHevcSEI{
 		payload: sd.Payload(),
 	}
