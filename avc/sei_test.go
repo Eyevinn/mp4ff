@@ -136,12 +136,15 @@ func TestSEIParsing(t *testing.T) {
 
 func TestParseSEINaluPicTiming(t *testing.T) {
 	// The NAL units are from x264 with --nal-hrd vbr, which sets pic_struct_present_flag to 0,
-	// and with --pic-struct, which sets it to 1 and gives no HRD parameters.
+	// with --pic-struct, which sets it to 1 and gives no HRD parameters, and with
+	// --nal-hrd vbr --pulldown double, which gives HRD parameters and pic_struct 7.
 	const (
 		spsHRD       = "6764000dacd94141fa100000030010000003032e480030d40061aa4c30078a14cb"
 		seiHRD       = "0601030010a880"
 		spsPicStruct = "6764000dacd94141fa1000000300100000030329f1429960"
 		seiPicStruct = "0601010480"
+		spsDouble    = "6764000dacd94141fa1000000300100000064e480030d40061aa4d380f8a14cb"
+		seiDouble    = "060104000011c880"
 	)
 	testCases := []struct {
 		desc      string
@@ -171,6 +174,21 @@ func TestParseSEINaluPicTiming(t *testing.T) {
 			fullVUI:   true,
 			seiHex:    seiPicStruct,
 			wantedSEI: &sei.PicTimingAvcSEI{Clocks: []sei.ClockTSAvc{{}}},
+		},
+		{
+			desc:    "HRD parameters and frame doubling",
+			spsHex:  spsDouble,
+			fullVUI: true,
+			seiHex:  seiDouble,
+			wantedSEI: &sei.PicTimingAvcSEI{
+				CbpDbpDelay: &sei.CbpDbpDelay{
+					DpbOutputDelay:              4,
+					CpbRemovalDelayLengthMinus1: 13,
+					DpbOutputDelayLengthMinus1:  7,
+				},
+				PictStruct: 7,
+				Clocks:     []sei.ClockTSAvc{{}, {}},
+			},
 		},
 		{
 			desc:      "SPS parsed without the VUI beyond the aspect ratio",

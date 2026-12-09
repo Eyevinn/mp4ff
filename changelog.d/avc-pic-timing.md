@@ -6,4 +6,4 @@
 ### Fixed
 
 - `avc.ParseSEINalu` and `mp4ff-nallister` decode AVC pic_timing SEI messages without pic_struct when
-  pic_struct_present_flag is 0
+  pic_struct_present_flag is 0, and with two clocks for pic_struct 7

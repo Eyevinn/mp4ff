@@ -341,6 +341,17 @@ func TestPicTimingAvcSEIWithParams(t *testing.T) {
 			wantedStr:  "SEIPicTimingType (1), size=6, time=00:00:46:09 offset=0",
 			wantedJSON: `{"pict_struct":2,"clocks":[{"time":"00:00:46:09","offset":0}]}`,
 		},
+		{
+			desc:       "frame doubling with two clock timestamps",
+			seiPayload: "70",
+			params:     sei.AVCPicTimingParams{PicStructPresentFlag: true},
+			wantedSEI: sei.PicTimingAvcSEI{
+				PictStruct: 7,
+				Clocks:     []sei.ClockTSAvc{{}, {}},
+			},
+			wantedStr:  "SEIPicTimingType (1), size=1, time=00:00:00:00 offset=0, time=00:00:00:00 offset=0",
+			wantedJSON: `{"pict_struct":7,"clocks":[{"time":"00:00:00:00","offset":0},{"time":"00:00:00:00","offset":0}]}`,
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.desc, func(t *testing.T) {
