@@ -557,26 +557,11 @@ func printSEINALus(w io.Writer, seiNALUs [][]byte, codec string, seiLevel int, a
 			}
 			var seiMsg sei.SEIMessage
 			for _, seiData := range seiDatas {
-				switch {
-				case codec == "avc" && seiData.Type() == sei.SEIPicTimingType && avcSPS != nil && avcSPS.VUI != nil:
-					var cbpDbpDelay *sei.CbpDbpDelay
-					var timeOffsetLen byte = 0
-					hrdParams := avcSPS.VUI.VclHrdParameters
-					if hrdParams == nil {
-						hrdParams = avcSPS.VUI.NalHrdParameters
-					}
-					if hrdParams != nil {
-						cbpDbpDelay = &sei.CbpDbpDelay{
-							CpbRemovalDelayLengthMinus1: byte(hrdParams.CpbRemovalDelayLengthMinus1),
-							DpbOutputDelayLengthMinus1:  byte(hrdParams.DpbOutputDelayLengthMinus1),
-						}
-						timeOffsetLen = byte(hrdParams.TimeOffsetLength)
-					}
-					seiMsg, err = sei.DecodePicTimingAvcSEIHRD(&seiData, cbpDbpDelay, timeOffsetLen)
-				default:
+				if codec == "avc" {
+					seiMsg, err = avc.DecodeSEIMessage(&seiData, avcSPS)
+				} else {
 					seiMsg, err = sei.DecodeSEIMessage(&seiData, seiCodec)
 				}
-
 				if err != nil {
 					fmt.Fprintf(w, "  SEI: Got error %q\n", err)
 					continue

@@ -3,6 +3,7 @@ package sei_test
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -252,6 +253,123 @@ func TestPicTimingAvcSEI(t *testing.T) {
 				t.Logf("decPl: %s\n", hex.EncodeToString(decPl))
 				t.Logf("pl:    %s\n", hex.EncodeToString(pl))
 				t.Errorf("decoded payload differs from expected")
+			}
+		})
+	}
+}
+
+func TestPicTimingAvcSEIWithParams(t *testing.T) {
+	testCases := []struct {
+		desc       string
+		seiPayload string
+		params     sei.AVCPicTimingParams
+		wantedSEI  sei.PicTimingAvcSEI
+		wantedStr  string
+		wantedJSON string
+	}{
+		{
+			desc:       "delays without pic_struct",
+			seiPayload: "00000200000a",
+			params: sei.AVCPicTimingParams{
+				CpbDpbDelaysPresentFlag:     true,
+				CpbRemovalDelayLengthMinus1: 23,
+				DpbOutputDelayLengthMinus1:  23,
+				TimeOffsetLength:            24,
+			},
+			wantedSEI: sei.PicTimingAvcSEI{
+				CbpDbpDelay: &sei.CbpDbpDelay{
+					CpbRemovalDelay:             2,
+					DpbOutputDelay:              10,
+					CpbRemovalDelayLengthMinus1: 23,
+					DpbOutputDelayLengthMinus1:  23,
+				},
+				TimeOffsetLength: 24,
+				NoPicStruct:      true,
+			},
+			wantedStr:  "SEIPicTimingType (1), size=6",
+			wantedJSON: "{}",
+		},
+		{
+			desc:       "delays and pic_struct",
+			seiPayload: "00000008000000021208313de1",
+			params: sei.AVCPicTimingParams{
+				CpbDpbDelaysPresentFlag:     true,
+				CpbRemovalDelayLengthMinus1: 30,
+				DpbOutputDelayLengthMinus1:  31,
+				PicStructPresentFlag:        true,
+			},
+			wantedSEI: sei.PicTimingAvcSEI{
+				CbpDbpDelay: &sei.CbpDbpDelay{
+					CpbRemovalDelay:             4,
+					DpbOutputDelay:              1,
+					CpbRemovalDelayLengthMinus1: 30,
+					DpbOutputDelayLengthMinus1:  31,
+				},
+				Clocks: []sei.ClockTSAvc{
+					{
+						ClockTimeStampFlag: true,
+						NuitFieldBasedFlag: true,
+						NFrames:            24,
+						Hours:              1,
+						Minutes:            47,
+						Seconds:            39,
+						FullTimeStampFlag:  true,
+					},
+				},
+			},
+			wantedStr:  "SEIPicTimingType (1), size=13, time=01:47:39:24 offset=0",
+			wantedJSON: `{"pict_struct":0,"clocks":[{"time":"01:47:39:24","offset":0}]}`,
+		},
+		{
+			desc:       "pic_struct without delays",
+			seiPayload: "2b0509b80000",
+			params:     sei.AVCPicTimingParams{PicStructPresentFlag: true},
+			wantedSEI: sei.PicTimingAvcSEI{
+				PictStruct: 2,
+				Clocks: []sei.ClockTSAvc{
+					{
+						ClockTimeStampFlag: true,
+						CtType:             1,
+						NuitFieldBasedFlag: true,
+						NFrames:            9,
+						Seconds:            46,
+						FullTimeStampFlag:  true,
+						CntDroppedFlag:     true,
+					},
+				},
+			},
+			wantedStr:  "SEIPicTimingType (1), size=6, time=00:00:46:09 offset=0",
+			wantedJSON: `{"pict_struct":2,"clocks":[{"time":"00:00:46:09","offset":0}]}`,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			pl, err := hex.DecodeString(tc.seiPayload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg, err := sei.DecodePicTimingAvcSEIWithParams(sei.NewSEIData(sei.SEIPicTimingType, pl), tc.params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := deep.Equal(msg, &tc.wantedSEI); diff != nil {
+				t.Error(diff)
+			}
+			if msg.Size() != uint(len(pl)) {
+				t.Errorf("size is %d, want %d", msg.Size(), len(pl))
+			}
+			if !bytes.Equal(msg.Payload(), pl) {
+				t.Errorf("payload is %x, want %x", msg.Payload(), pl)
+			}
+			if msg.String() != tc.wantedStr {
+				t.Errorf("string is %q, want %q", msg.String(), tc.wantedStr)
+			}
+			jsonBytes, err := json.Marshal(msg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(jsonBytes) != tc.wantedJSON {
+				t.Errorf("JSON is %s, want %s", jsonBytes, tc.wantedJSON)
 			}
 		})
 	}

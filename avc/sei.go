@@ -26,6 +26,8 @@ func CreateSEINalu(msgs []sei.SEIMessage) ([]byte, error) {
 }
 
 // ParseSEINalu - parse SEI NAL unit (incl header) and return messages given SPS.
+// The messages are decoded as by DecodeSEIMessage. For pic_timing messages, sps should be parsed
+// with parseVUIBeyondAspectRatio set.
 // Returns sei.ErrRbspTrailingBitsMissing if the NALU is missing the trailing bits.
 func ParseSEINalu(nalu []byte, sps *SPS) ([]sei.SEIMessage, error) {
 	if len(nalu) < 1 { // AVC NAL unit header is 1 byte
@@ -47,27 +49,8 @@ func ParseSEINalu(nalu []byte, sps *SPS) ([]sei.SEIMessage, error) {
 	}
 
 	seiMsgs := make([]sei.SEIMessage, 0, len(seiDatas))
-	var seiMsg sei.SEIMessage
 	for _, seiData := range seiDatas {
-		switch {
-		case seiData.Type() == sei.SEIPicTimingType && sps != nil && sps.VUI != nil:
-			var cbpDbpDelay *sei.CbpDbpDelay
-			var timeOffsetLen byte = 0
-			hrdParams := sps.VUI.VclHrdParameters
-			if hrdParams == nil {
-				hrdParams = sps.VUI.NalHrdParameters
-			}
-			if hrdParams != nil {
-				cbpDbpDelay = &sei.CbpDbpDelay{
-					CpbRemovalDelayLengthMinus1: byte(hrdParams.CpbRemovalDelayLengthMinus1),
-					DpbOutputDelayLengthMinus1:  byte(hrdParams.DpbOutputDelayLengthMinus1),
-				}
-				timeOffsetLen = byte(hrdParams.TimeOffsetLength)
-			}
-			seiMsg, err = sei.DecodePicTimingAvcSEIHRD(&seiData, cbpDbpDelay, timeOffsetLen)
-		default:
-			seiMsg, err = sei.DecodeSEIMessage(&seiData, sei.AVC)
-		}
+		seiMsg, err := DecodeSEIMessage(&seiData, sps)
 		if err != nil {
 			return nil, fmt.Errorf("sei decode: %w", err)
 		}
@@ -77,4 +60,39 @@ func ParseSEINalu(nalu []byte, sps *SPS) ([]sei.SEIMessage, error) {
 		return seiMsgs, sei.ErrRbspTrailingBitsMissing
 	}
 	return seiMsgs, nil
+}
+
+// DecodeSEIMessage decodes an SEI message of an AVC stream. A pic_timing message is decoded with
+// the HRD parameters and pic_struct_present_flag of sps, the active SPS, which may be nil.
+// An SPS without HRD parameters and with pic_struct_present_flag 0 allows no pic_timing messages.
+// Such an SPS is taken to be one whose VUI was not parsed beyond the aspect ratio, and a
+// pic_timing message is then decoded without it, as by sei.DecodeSEIMessage.
+func DecodeSEIMessage(sd *sei.SEIData, sps *SPS) (sei.SEIMessage, error) {
+	if sd.Type() == sei.SEIPicTimingType {
+		par := picTimingParams(sps)
+		if par.CpbDpbDelaysPresentFlag || par.PicStructPresentFlag {
+			return sei.DecodePicTimingAvcSEIWithParams(sd, par)
+		}
+	}
+	return sei.DecodeSEIMessage(sd, sei.AVC)
+}
+
+// picTimingParams returns the values of sps that are needed to decode a pic_timing SEI message.
+func picTimingParams(sps *SPS) sei.AVCPicTimingParams {
+	var par sei.AVCPicTimingParams
+	if sps == nil || sps.VUI == nil {
+		return par
+	}
+	par.PicStructPresentFlag = sps.VUI.PicStructPresentFlag
+	hrd := sps.VUI.VclHrdParameters
+	if hrd == nil {
+		hrd = sps.VUI.NalHrdParameters
+	}
+	if hrd != nil {
+		par.CpbDpbDelaysPresentFlag = true
+		par.CpbRemovalDelayLengthMinus1 = byte(hrd.CpbRemovalDelayLengthMinus1)
+		par.DpbOutputDelayLengthMinus1 = byte(hrd.DpbOutputDelayLengthMinus1)
+		par.TimeOffsetLength = byte(hrd.TimeOffsetLength)
+	}
+	return par
 }

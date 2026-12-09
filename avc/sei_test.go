@@ -7,6 +7,7 @@ import (
 
 	"github.com/Eyevinn/mp4ff/avc"
 	"github.com/Eyevinn/mp4ff/sei"
+	"github.com/go-test/deep"
 )
 
 func TestParseSEINaluTruncatedType4(t *testing.T) {
@@ -128,6 +129,80 @@ func TestSEIParsing(t *testing.T) {
 						t.Errorf("Expected timestamp %s, got %s", tc.expectedTimeStamp, gotTimestamp)
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestParseSEINaluPicTiming(t *testing.T) {
+	// The NAL units are from x264 with --nal-hrd vbr, which sets pic_struct_present_flag to 0,
+	// and with --pic-struct, which sets it to 1 and gives no HRD parameters.
+	const (
+		spsHRD       = "6764000dacd94141fa100000030010000003032e480030d40061aa4c30078a14cb"
+		seiHRD       = "0601030010a880"
+		spsPicStruct = "6764000dacd94141fa1000000300100000030329f1429960"
+		seiPicStruct = "0601010480"
+	)
+	testCases := []struct {
+		desc      string
+		spsHex    string
+		fullVUI   bool
+		seiHex    string
+		wantedSEI *sei.PicTimingAvcSEI
+	}{
+		{
+			desc:    "HRD parameters and pic_struct_present_flag 0",
+			spsHex:  spsHRD,
+			fullVUI: true,
+			seiHex:  seiHRD,
+			wantedSEI: &sei.PicTimingAvcSEI{
+				CbpDbpDelay: &sei.CbpDbpDelay{
+					CpbRemovalDelay:             2,
+					DpbOutputDelay:              10,
+					CpbRemovalDelayLengthMinus1: 12,
+					DpbOutputDelayLengthMinus1:  6,
+				},
+				NoPicStruct: true,
+			},
+		},
+		{
+			desc:      "pic_struct_present_flag 1 and no HRD parameters",
+			spsHex:    spsPicStruct,
+			fullVUI:   true,
+			seiHex:    seiPicStruct,
+			wantedSEI: &sei.PicTimingAvcSEI{Clocks: []sei.ClockTSAvc{{}}},
+		},
+		{
+			desc:      "SPS parsed without the VUI beyond the aspect ratio",
+			spsHex:    spsPicStruct,
+			fullVUI:   false,
+			seiHex:    seiPicStruct,
+			wantedSEI: &sei.PicTimingAvcSEI{Clocks: []sei.ClockTSAvc{{}}},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			spsBytes, err := hex.DecodeString(tc.spsHex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sps, err := avc.ParseSPSNALUnit(spsBytes, tc.fullVUI)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seiBytes, err := hex.DecodeString(tc.seiHex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msgs, err := avc.ParseSEINalu(seiBytes, sps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(msgs) != 1 {
+				t.Fatalf("got %d messages, want 1", len(msgs))
+			}
+			if diff := deep.Equal(msgs[0], tc.wantedSEI); diff != nil {
+				t.Error(diff)
 			}
 		})
 	}

@@ -1,7 +1,6 @@
 package sei
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 
@@ -14,9 +13,27 @@ type PicTimingAvcSEI struct {
 	// CbpDbpDelay is optional and triggered by VUI HRD data
 	CbpDbpDelay *CbpDbpDelay `json:"-"`
 	// TimeOffsetLength is 5 bits and comes from SPS HRD if present
-	TimeOffsetLength uint8        `json:"-"`
-	PictStruct       uint8        `json:"pict_struct"`
-	Clocks           []ClockTSAvc `json:"clocks"`
+	TimeOffsetLength uint8 `json:"-"`
+	// NoPicStruct is true for a message without pic_struct and clock timestamps, which is the
+	// case when pic_struct_present_flag in the SPS VUI is 0. PictStruct and Clocks are then unused.
+	NoPicStruct bool         `json:"-"`
+	PictStruct  uint8        `json:"pict_struct"`
+	Clocks      []ClockTSAvc `json:"clocks"`
+}
+
+// AVCPicTimingParams carries the values from the active SPS that are needed to decode an AVC
+// SEI message 1 PicTiming, as specified in ISO/IEC 14496-10 D.1.3.
+type AVCPicTimingParams struct {
+	// CpbDpbDelaysPresentFlag is true if the SPS VUI has NAL or VCL HRD parameters.
+	CpbDpbDelaysPresentFlag bool
+	// CpbRemovalDelayLengthMinus1 is cpb_removal_delay_length_minus1 of the HRD parameters.
+	CpbRemovalDelayLengthMinus1 uint8
+	// DpbOutputDelayLengthMinus1 is dpb_output_delay_length_minus1 of the HRD parameters.
+	DpbOutputDelayLengthMinus1 uint8
+	// PicStructPresentFlag is pic_struct_present_flag of the SPS VUI.
+	PicStructPresentFlag bool
+	// TimeOffsetLength is time_offset_length of the HRD parameters.
+	TimeOffsetLength uint8
 }
 
 // CbpDbpDelay carries the optional data on CpbDpbDelay.
@@ -34,23 +51,52 @@ type CbpDbpDelay struct {
 	DpbOutputDelayLengthMinus1 byte
 }
 
-// DecodePicTimingAvcSEI decodes SEI message 1 TimeCode without HRD parameters.
+// DecodePicTimingAvcSEI decodes SEI message 1 PicTiming without HRD parameters.
+// It assumes that pic_struct_present_flag is 1 and that time_offset_length is 0.
 func DecodePicTimingAvcSEI(sd *SEIData) (SEIMessage, error) {
-	return DecodePicTimingAvcSEIHRD(sd, nil, 0)
+	return decodePicTimingAvcSEI(sd, nil, true, 0)
 }
 
 // DecodePicTimingAvcSEIHRD decodes AVC SEI message 1 PicTiming with HRD parameters.
 // cbpDbpDelay length fields must be properly set if cbpDbpDelay is not nil.
 // The delay values in cbpDbpDelay will then be set by the decoder by reading the bits.
 // It is assumed that pict_struct_present_flag is true, so that a 4-bit pict_struct value is present.
+// DecodePicTimingAvcSEIWithParams also decodes messages without pic_struct.
 func DecodePicTimingAvcSEIHRD(sd *SEIData, cbpDbpDelay *CbpDbpDelay, timeOffsetLen byte) (SEIMessage, error) {
-	buf := bytes.NewBuffer(sd.Payload())
-	br := bits.NewReader(buf)
-	var outCbDbpDelay CbpDbpDelay
+	return decodePicTimingAvcSEI(sd, cbpDbpDelay, true, timeOffsetLen)
+}
+
+// DecodePicTimingAvcSEIWithParams decodes AVC SEI message 1 PicTiming with the parameters
+// from the SPS in par. The message has cpb_removal_delay and dpb_output_delay if
+// par.CpbDpbDelaysPresentFlag is true, and pic_struct and clock timestamps if
+// par.PicStructPresentFlag is true.
+func DecodePicTimingAvcSEIWithParams(sd *SEIData, par AVCPicTimingParams) (SEIMessage, error) {
+	var cbpDbpDelay *CbpDbpDelay
+	if par.CpbDpbDelaysPresentFlag {
+		cbpDbpDelay = &CbpDbpDelay{
+			CpbRemovalDelayLengthMinus1: par.CpbRemovalDelayLengthMinus1,
+			DpbOutputDelayLengthMinus1:  par.DpbOutputDelayLengthMinus1,
+		}
+	}
+	return decodePicTimingAvcSEI(sd, cbpDbpDelay, par.PicStructPresentFlag, par.TimeOffsetLength)
+}
+
+// decodePicTimingAvcSEI decodes an AVC PicTiming message. It reads the delays if cbpDbpDelay
+// is not nil, and pic_struct and the clock timestamps if picStructPresent is true.
+func decodePicTimingAvcSEI(sd *SEIData, cbpDbpDelay *CbpDbpDelay, picStructPresent bool, timeOffsetLen byte) (SEIMessage, error) {
+	br := bits.NewReaderFromSlice(sd.Payload())
+	tc := PicTimingAvcSEI{
+		TimeOffsetLength: timeOffsetLen,
+		NoPicStruct:      !picStructPresent,
+	}
 	if cbpDbpDelay != nil {
-		outCbDbpDelay = *cbpDbpDelay
+		outCbDbpDelay := *cbpDbpDelay
 		outCbDbpDelay.CpbRemovalDelay = uint(br.Read(int(cbpDbpDelay.CpbRemovalDelayLengthMinus1) + 1))
 		outCbDbpDelay.DpbOutputDelay = uint(br.Read(int(cbpDbpDelay.DpbOutputDelayLengthMinus1) + 1))
+		tc.CbpDbpDelay = &outCbDbpDelay
+	}
+	if !picStructPresent {
+		return &tc, br.AccError()
 	}
 
 	pictStruct := uint8(br.Read(4))
@@ -65,18 +111,12 @@ func DecodePicTimingAvcSEIHRD(sd *SEIData, cbpDbpDelay *CbpDbpDelay, timeOffsetL
 	default:
 		return nil, fmt.Errorf("unknown pict_struct value %d", pictStruct)
 	}
-	tc := PicTimingAvcSEI{
-		PictStruct: pictStruct,
-		Clocks:     make([]ClockTSAvc, 0, numClockTS),
-	}
-	if cbpDbpDelay != nil {
-		tc.CbpDbpDelay = &outCbDbpDelay
-	}
+	tc.PictStruct = pictStruct
+	tc.Clocks = make([]ClockTSAvc, 0, numClockTS)
 	for i := 0; i < numClockTS; i++ {
 		c := DecodeClockTSAvc(br, timeOffsetLen)
 		tc.Clocks = append(tc.Clocks, c)
 	}
-	tc.TimeOffsetLength = timeOffsetLen
 	return &tc, br.AccError()
 }
 
@@ -92,9 +132,11 @@ func (s *PicTimingAvcSEI) Payload() []byte {
 		sw.WriteBits(uint(s.CbpDbpDelay.CpbRemovalDelay), int(s.CbpDbpDelay.CpbRemovalDelayLengthMinus1)+1)
 		sw.WriteBits(uint(s.CbpDbpDelay.DpbOutputDelay), int(s.CbpDbpDelay.DpbOutputDelayLengthMinus1)+1)
 	}
-	sw.WriteBits(uint(s.PictStruct), 4)
-	for _, c := range s.Clocks {
-		c.WriteToSliceWriter(sw)
+	if !s.NoPicStruct {
+		sw.WriteBits(uint(s.PictStruct), 4)
+		for _, c := range s.Clocks {
+			c.WriteToSliceWriter(sw)
+		}
 	}
 	sw.FlushBits()
 	return sw.Bytes()
@@ -103,13 +145,23 @@ func (s *PicTimingAvcSEI) Payload() []byte {
 // String returns string representation of PicTiming SEI1.
 func (s *PicTimingAvcSEI) String() string {
 	msgType := SEIType(s.Type())
-	msg := fmt.Sprintf("%s, size=%d, time=%s", msgType, s.Size(), s.Clocks[0].String())
-	if len(s.Clocks) > 1 {
-		for i := 1; i < len(s.Clocks); i++ {
-			msg += fmt.Sprintf(", time=%s", s.Clocks[i].String())
-		}
+	msg := fmt.Sprintf("%s, size=%d", msgType, s.Size())
+	if s.NoPicStruct {
+		return msg
+	}
+	for _, c := range s.Clocks {
+		msg += fmt.Sprintf(", time=%s", c.String())
 	}
 	return msg
+}
+
+// MarshalJSON leaves out pict_struct and clocks for a message without pic_struct.
+func (s *PicTimingAvcSEI) MarshalJSON() ([]byte, error) {
+	if s.NoPicStruct {
+		return []byte("{}"), nil
+	}
+	type picTiming PicTimingAvcSEI // has no MarshalJSON method
+	return json.Marshal((*picTiming)(s))
 }
 
 // Size is size in bytes of raw SEI message rbsp payload.
@@ -119,9 +171,11 @@ func (s *PicTimingAvcSEI) Size() uint {
 		nrBits += int(s.CbpDbpDelay.CpbRemovalDelayLengthMinus1) + 1
 		nrBits += int(s.CbpDbpDelay.DpbOutputDelayLengthMinus1) + 1
 	}
-	nrBits += 4 // pict_struct
-	for _, c := range s.Clocks {
-		nrBits += c.NrBits()
+	if !s.NoPicStruct {
+		nrBits += 4 // pict_struct
+		for _, c := range s.Clocks {
+			nrBits += c.NrBits()
+		}
 	}
 	return uint((nrBits + 7) / 8)
 }
