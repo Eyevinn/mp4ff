@@ -125,9 +125,11 @@ func (s *PicTimingAvcSEI) Type() uint {
 	return SEIPicTimingType
 }
 
-// Payload returns the SEI raw rbsp payload.
+// Payload returns the SEI raw rbsp payload. A payload that does not end on a byte boundary
+// ends with bit_equal_to_one followed by zero bits, as specified in ISO/IEC 14496-10 D.1.1.
 func (s *PicTimingAvcSEI) Payload() []byte {
-	sw := bits.NewFixedSliceWriter(int(s.Size()))
+	nrBits := s.nrBits()
+	sw := bits.NewFixedSliceWriter((nrBits + 7) / 8)
 	if s.CbpDbpDelay != nil {
 		sw.WriteBits(uint(s.CbpDbpDelay.CpbRemovalDelay), int(s.CbpDbpDelay.CpbRemovalDelayLengthMinus1)+1)
 		sw.WriteBits(uint(s.CbpDbpDelay.DpbOutputDelay), int(s.CbpDbpDelay.DpbOutputDelayLengthMinus1)+1)
@@ -137,6 +139,9 @@ func (s *PicTimingAvcSEI) Payload() []byte {
 		for _, c := range s.Clocks {
 			c.WriteToSliceWriter(sw)
 		}
+	}
+	if nrBits%8 != 0 {
+		sw.WriteFlag(true) // bit_equal_to_one
 	}
 	sw.FlushBits()
 	return sw.Bytes()
@@ -166,6 +171,11 @@ func (s *PicTimingAvcSEI) MarshalJSON() ([]byte, error) {
 
 // Size is size in bytes of raw SEI message rbsp payload.
 func (s *PicTimingAvcSEI) Size() uint {
+	return uint((s.nrBits() + 7) / 8)
+}
+
+// nrBits returns the number of bits in the payload before the byte alignment bits.
+func (s *PicTimingAvcSEI) nrBits() int {
 	nrBits := 0
 	if s.CbpDbpDelay != nil {
 		nrBits += int(s.CbpDbpDelay.CpbRemovalDelayLengthMinus1) + 1
@@ -177,7 +187,7 @@ func (s *PicTimingAvcSEI) Size() uint {
 			nrBits += c.NrBits()
 		}
 	}
-	return uint((nrBits + 7) / 8)
+	return nrBits
 }
 
 // ClockTSAvc carries a clock time stamp for SEI type 1.
