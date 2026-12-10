@@ -76,7 +76,7 @@ func TestPicTimingAvcSEI(t *testing.T) {
 		wantedSEI  sei.PicTimingAvcSEI
 	}{
 		{
-			"0904078c1080",
+			"0904078c10c0",
 			sei.PicTimingAvcSEI{
 				CbpDbpDelay:      nil,
 				TimeOffsetLength: 0,
@@ -98,7 +98,7 @@ func TestPicTimingAvcSEI(t *testing.T) {
 			},
 		},
 		{
-			"1b0509b80000",
+			"1b0509b80040",
 			sei.PicTimingAvcSEI{
 				CbpDbpDelay:      nil,
 				TimeOffsetLength: 0,
@@ -120,7 +120,7 @@ func TestPicTimingAvcSEI(t *testing.T) {
 			},
 		},
 		{
-			"2b0509b80000",
+			"2b0509b80040",
 			sei.PicTimingAvcSEI{
 				CbpDbpDelay:      nil,
 				TimeOffsetLength: 0,
@@ -322,7 +322,7 @@ func TestPicTimingAvcSEIWithParams(t *testing.T) {
 		},
 		{
 			desc:       "pic_struct without delays",
-			seiPayload: "2b0509b80000",
+			seiPayload: "2b0509b80040",
 			params:     sei.AVCPicTimingParams{PicStructPresentFlag: true},
 			wantedSEI: sei.PicTimingAvcSEI{
 				PictStruct: 2,
@@ -343,7 +343,7 @@ func TestPicTimingAvcSEIWithParams(t *testing.T) {
 		},
 		{
 			desc:       "frame doubling with two clock timestamps",
-			seiPayload: "70",
+			seiPayload: "72",
 			params:     sei.AVCPicTimingParams{PicStructPresentFlag: true},
 			wantedSEI: sei.PicTimingAvcSEI{
 				PictStruct: 7,
