@@ -151,6 +151,10 @@ func (s *PicTimingAvcSEI) Payload() []byte {
 func (s *PicTimingAvcSEI) String() string {
 	msgType := SEIType(s.Type())
 	msg := fmt.Sprintf("%s, size=%d", msgType, s.Size())
+	if s.CbpDbpDelay != nil {
+		msg += fmt.Sprintf(", cpbRemovalDelay=%d, dpbOutputDelay=%d",
+			s.CbpDbpDelay.CpbRemovalDelay, s.CbpDbpDelay.DpbOutputDelay)
+	}
 	if s.NoPicStruct {
 		return msg
 	}

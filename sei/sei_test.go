@@ -286,7 +286,7 @@ func TestPicTimingAvcSEIWithParams(t *testing.T) {
 				TimeOffsetLength: 24,
 				NoPicStruct:      true,
 			},
-			wantedStr:  "SEIPicTimingType (1), size=6",
+			wantedStr:  "SEIPicTimingType (1), size=6, cpbRemovalDelay=2, dpbOutputDelay=10",
 			wantedJSON: "{}",
 		},
 		{
@@ -317,7 +317,7 @@ func TestPicTimingAvcSEIWithParams(t *testing.T) {
 					},
 				},
 			},
-			wantedStr:  "SEIPicTimingType (1), size=13, time=01:47:39:24 offset=0",
+			wantedStr:  "SEIPicTimingType (1), size=13, cpbRemovalDelay=4, dpbOutputDelay=1, time=01:47:39:24 offset=0",
 			wantedJSON: `{"pict_struct":0,"clocks":[{"time":"01:47:39:24","offset":0}]}`,
 		},
 		{
@@ -445,7 +445,7 @@ func TestParseSEI(t *testing.T) {
 			},
 			[]uint{1},
 			[]string{
-				`SEIPicTimingType (1), size=15, time=20:40:09:46 offset=0`,
+				`SEIPicTimingType (1), size=15, cpbRemovalDelay=282, dpbOutputDelay=0, time=20:40:09:46 offset=0`,
 			},
 			nil,
 		},
@@ -575,7 +575,7 @@ func TestParseAVCPicTimingWithHRD(t *testing.T) {
 	}{
 		{"PicTimingWithHRD", sei.AVC, sei1AVCEbsp, []uint{1},
 			[]string{
-				`SEIPicTimingType (1), size=16, time=01:47:41:08 offset=0`,
+				`SEIPicTimingType (1), size=16, cpbRemovalDelay=0, dpbOutputDelay=1, time=01:47:41:08 offset=0`,
 			},
 			sei.ErrRbspTrailingBitsMissing,
 		},
