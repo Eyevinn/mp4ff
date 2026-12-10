@@ -62,7 +62,7 @@ Master at 0558cfb, Go 1.27.3, Apple M4 Pro, n=6:
 | `EncodeFile/1.m4s` | 809 ns | 88 B | 2 |
 | `EncodeFile/prog_8s.mp4` | 12.1 µs | 8.7 KiB | 88 |
 
-### Fragment splitting (unreleased)
+### Fragment splitting (v0.65.0)
 
 `MediaSegment.Fragmentify` reserves room in the sample table and the copied payload of each output fragment for the
 samples it takes from the input fragment in which it starts, and reuses its sample scratch storage across input
