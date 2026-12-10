@@ -9,6 +9,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Changes since the latest release are listed in [changelog.d](changelog.d/).
 
+## [0.65.0] - 2026-12-10
+
+### Added
+
+- `File.SegmentLayout` gives the byte ranges of the init segment and of the media segments of a fragmented file,
+  with the decode time, presentation time and duration of each media segment from its reference track
+- `avc.DecodeSEIMessage` and `sei.DecodePicTimingAvcSEIWithParams` with `sei.AVCPicTimingParams` decode AVC pic_timing
+  SEI messages with the SPS values they depend on; `PicTimingAvcSEI.NoPicStruct` marks a message without pic_struct
+
+### Changed
+
+- `PicTimingAvcSEI.String` and `mp4ff-nallister` show cpb_removal_delay and dpb_output_delay of AVC pic_timing SEI
+  messages that have them
+- `FragmentEncryptor` reuses cenc streams with contiguous 16-byte IVs and skips stream setup for clear samples
+- `MediaSegment.Fragmentify` runs faster and allocates less memory when splitting a segment
+- `SencBox.ParseReadBox` stores subsample patterns in one array, so decoding
+  subsample-encrypted fragments makes about 20% fewer allocations
+
+### Fixed
+
+- `File.UpdateSidx` sets the reference ID of the sidx box to the ID of the reference track, not always to 1, and with
+  `nonZeroEPT` writes the earliest presentation time of the samples of the first segment, not that of its first sample
+- `File.UpdateSidx` returns an error for a segment whose size or duration does not fit a sidx box, and with
+  `nonZeroEPT` for a negative earliest presentation time, instead of writing wrong values
+- `MediaSegment.Size` counts all sidx boxes of the segment, not only the first one
+- `DecodeFile` with `DecStartOnMoof` keeps a styp box in the segment of the moof box after it, and no longer
+  makes a segment with only the styp box
+- `Dac3Box.SamplingFrequency`, `Dac3Box.BitrateBps`, `Info` of `dac3` and `dec3`, and `GetChannelListFromACMod`
+  return 0 or "unknown" instead of panicking on reserved code values
+- `TrakBox.SetAC3Descriptor` and `TrakBox.SetEC3Descriptor` return an error instead of panicking on a reserved
+  `fscod` or a `dec3` without substreams
+- `DecodeBox` and `DecodeFile` stop at the end of a top-level `dac3` or `dec3` box, and reject `vtte`, `vttn` and
+  `ttmn` boxes that have a payload, as the SliceReader decoders do
+- Decoding a `dac3` box with fewer than 3 or more than 258 payload bytes gives an error
+- `avc.ParseSEINalu` and `mp4ff-nallister` decode AVC pic_timing SEI messages without pic_struct when
+  pic_struct_present_flag is 0, with two clocks for pic_struct 7, and with 24-bit time offsets without HRD parameters
+- `PicTimingAvcSEI.Payload` and `avc.CreateSEINalu` write bit_equal_to_one after an AVC pic_timing message that does not
+  end on a byte boundary
+- `sei.DecodePicTimingHevcSEI` and `hevc.ParseSEINalu` read the pic_timing payload as RBSP, and keep a byte 3
+  that follows two zero bytes instead of dropping it as an emulation prevention byte
+
 ## [0.64.0] - 2026-11-24
 
 ### Added
@@ -1740,7 +1781,8 @@ Changes since the latest release are listed in [changelog.d](changelog.d/).
 
 - New unique repo name: `mp4ff`
 
-[Unreleased]: https://github.com/Eyevinn/mp4ff/compare/v0.64.0...HEAD
+[Unreleased]: https://github.com/Eyevinn/mp4ff/compare/v0.65.0...HEAD
+[0.65.0]: https://github.com/Eyevinn/mp4ff/compare/v0.64.0...v0.65.0
 [0.64.0]: https://github.com/Eyevinn/mp4ff/compare/v0.63.0...v0.64.0
 [0.63.0]: https://github.com/Eyevinn/mp4ff/compare/v0.62.1...v0.63.0
 [0.62.1]: https://github.com/Eyevinn/mp4ff/compare/v0.62.0...v0.62.1
