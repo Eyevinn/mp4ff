@@ -24,6 +24,7 @@ type brandBox interface {
 	CompatibleBrands() []string
 	AddCompatibleBrands([]string)
 	HasCompatibleBrand(string) bool
+	HasBrand(string) bool
 }
 
 func TestGeneralTypeBoxBrands(t *testing.T) {
@@ -43,7 +44,16 @@ func TestGeneralTypeBoxBrands(t *testing.T) {
 			if box.HasCompatibleBrand(major) {
 				t.Errorf("major brand %s reported as compatible although not listed", major)
 			}
-			if box.HasCompatibleBrand(mp4.BrandLmsg) {
+			if !box.HasBrand(major) {
+				t.Errorf("major brand %s not reported by HasBrand", major)
+			}
+			if compatible := box.CompatibleBrands()[0]; !box.HasBrand(compatible) {
+				t.Errorf("compatible brand %s not reported by HasBrand", compatible)
+			}
+			if box.HasBrand("lms") || box.HasBrand(major+"x") {
+				t.Errorf("brand that is not four characters reported by HasBrand")
+			}
+			if box.HasCompatibleBrand(mp4.BrandLmsg) || box.HasBrand(mp4.BrandLmsg) {
 				t.Errorf("lmsg reported before it was added")
 			}
 			if box.HasCompatibleBrand("lms") {
@@ -51,7 +61,7 @@ func TestGeneralTypeBoxBrands(t *testing.T) {
 			}
 			cp := b.copy()
 			box.AddCompatibleBrands([]string{mp4.BrandLmsg})
-			if !box.HasCompatibleBrand(mp4.BrandLmsg) {
+			if !box.HasCompatibleBrand(mp4.BrandLmsg) || !box.HasBrand(mp4.BrandLmsg) {
 				t.Errorf("lmsg not reported after it was added")
 			}
 			if cp.HasCompatibleBrand(mp4.BrandLmsg) {
