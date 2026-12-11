@@ -233,10 +233,11 @@ func (s *MediaSegment) checkStypBrands(segNr int, isLast bool) []BrandIssue {
 	b := &brandIssues{box: "styp", segment: segNr}
 	major, compatible := s.Styp.MajorBrand(), s.Styp.CompatibleBrands()
 	claimed := claimedBrands(major, compatible)
-	boxes := []Box{s.Styp}
-	for _, sidx := range s.Sidxs {
-		boxes = append(boxes, sidx)
-	}
+	var boxes []Box
+	_ = s.forEachStartBox(func(b Box) error {
+		boxes = append(boxes, b)
+		return nil
+	})
 	for _, frag := range s.Fragments {
 		boxes = append(boxes, frag.Children...)
 	}

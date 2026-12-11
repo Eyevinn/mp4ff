@@ -25,34 +25,42 @@ import (
 // The sample metadata in the fragments in the Segments will be
 // optimized unless EncModeBoxTree is set.
 // To Encode the same data as Decoded, this flag must therefore be set.
-// In all cases, Children contain all top-level boxes
+// In all cases, Children contain all top-level boxes.
+//
+// A decoded fragmented file is encoded with its top-level boxes in decoded order: the Init segment, the
+// PreSegmentBoxes, the Segments and the Mfra. Only boxes after the mfra are moved, see MisplacedBox.
+// The PreSegmentBoxes are written as they are while their sidx boxes are Sidxs, in that order. Otherwise, such as
+// after Sidxs has been changed, Encode writes the other PreSegmentBoxes and then Sidxs.
 type File struct {
-	Ftyp           *FtypBox
-	Moov           *MoovBox
-	Mdat           *MdatBox        // mdat box for non-fragmented files. Extra empty boxes allowed.
-	Meta           *MetaBox        // First top-level meta box, with the items of a HEIF or AVIF image file
-	Init           *InitSegment    // Init data (ftyp + moov for fragmented file)
-	Sidx           *SidxBox        // The first sidx box for a DASH OnDemand file
-	Sidxs          []*SidxBox      // All sidx boxes for a DASH OnDemand file
-	tfra           *TfraBox        // Single tfra box read first if DecISMFlag set
-	Mfra           *MfraBox        // MfraBox for ISM files
-	Segments       []*MediaSegment // Media segments
-	Children       []Box           // All top-level boxes in order
-	MisplacedBoxes []MisplacedBox  // Boxes that Encode does not write at their decoded position
-	FragEncMode    EncFragFileMode // Determine how fragmented files are encoded
-	EncOptimize    EncOptimize     // Bit field with optimizations being done at encoding
-	fileDecFlags   DecFileFlags    // Bit field with flags for decoding
-	isFragmented   bool
-	fileDecMode    DecFileMode
-	preMoofBoxes   []Box    // boxes outside the segment structure, such as emsg, prft and uuid, waiting for a moof
-	preMoofPos     []uint64 // start positions of preMoofBoxes
-	nrMisplaced    int      // number of preMoofBoxes already in MisplacedBoxes
+	Ftyp  *FtypBox
+	Moov  *MoovBox
+	Mdat  *MdatBox     // mdat box for non-fragmented files. Extra empty boxes allowed.
+	Meta  *MetaBox     // First top-level meta box, with the items of a HEIF or AVIF image file
+	Init  *InitSegment // Init data (ftyp + moov for fragmented file)
+	Sidx  *SidxBox     // The first sidx box for a DASH OnDemand file
+	Sidxs []*SidxBox   // All sidx boxes for a DASH OnDemand file
+	// PreSegmentBoxes are the top-level boxes between the init segment, or the start of a file without one, and the
+	// first media segment, in order: the file-level sidx boxes, and boxes before or between them. In a file without
+	// init segment, they include the ftyp and the boxes before the first styp or sidx.
+	PreSegmentBoxes []Box
+	tfra            *TfraBox        // Single tfra box read first if DecISMFlag set
+	Mfra            *MfraBox        // MfraBox for ISM files
+	Segments        []*MediaSegment // Media segments
+	Children        []Box           // All top-level boxes in order
+	MisplacedBoxes  []MisplacedBox  // Boxes that Encode does not write at their decoded position
+	FragEncMode     EncFragFileMode // Determine how fragmented files are encoded
+	EncOptimize     EncOptimize     // Bit field with optimizations being done at encoding
+	fileDecFlags    DecFileFlags    // Bit field with flags for decoding
+	isFragmented    bool
+	fileDecMode     DecFileMode
+	preMoofBoxes    []Box    // boxes outside the segment structure, such as emsg, prft and uuid, waiting for a moof
+	preMoofPos      []uint64 // start positions of preMoofBoxes
+	nrMisplaced     int      // number of preMoofBoxes already in MisplacedBoxes
 }
 
-// MisplacedBox is a top-level box of a fragmented file that the segment structure has no place for at its position:
-// a box between a styp and its sidx, or before the first styp or sidx of a file without init segment, which Encode
-// writes after that styp or sidx, or not at all when no moof follows, and a box after the mfra, which Encode writes
-// before it, since readers find the mfra from the end of the file.
+// MisplacedBox is a top-level box of a fragmented file that Encode does not write at its decoded position: a box after
+// the mfra, which Encode writes before the mfra, so that readers find the mfra from the end of the file. The mfra keeps
+// its size, and the tfra offsets of the moof boxes before it stay valid.
 type MisplacedBox struct {
 	Type string // Box type
 	Pos  uint64 // Start position in the decoded file
@@ -279,10 +287,16 @@ func (f *File) Size() uint64 {
 // AddChild - add child with start position.
 //
 // In a fragmented file, boxes outside the segment structure (ftyp, moov, styp, sidx, moof, mdat, mfra), such as
-// emsg, prft, free or uuid, are kept with the boxes around them. Those before the moov belong to the init segment,
-// and the others to the fragment of the moof that follows them. Boxes that no moof follows before a styp, a sidx
-// that starts a segment, an mfra or the end of the file trail the mdat of the last fragment. Boxes that the segment
-// structure has no place for are listed in MisplacedBoxes.
+// emsg, prft, free or uuid, are kept with the boxes around them, so that Encode writes them where they were:
+//   - before the moov, in the init segment;
+//   - before a moof, in the fragment of that moof;
+//   - between the styp and the last sidx of a segment, in the StartBoxes of the segment;
+//   - before the first media segment, in the PreSegmentBoxes of the file, or in the init segment if no file-level
+//     sidx precedes them;
+//   - otherwise, after the mdat of the last fragment.
+//
+// An ftyp in a file without moov is one of the PreSegmentBoxes, and a later ftyp is kept like the boxes above.
+// Boxes after the mfra are listed in MisplacedBoxes.
 func (f *File) AddChild(child Box, boxStartPos uint64) {
 	lastChildType := ""
 	// The boxes waiting for a moof are the last children, so look at the box before them
@@ -290,12 +304,21 @@ func (f *File) AddChild(child Box, boxStartPos uint64) {
 		lastChildType = f.Children[n-1].Type()
 	}
 	afterMfra := f.Mfra != nil
+	pending := false // child waits for a moof
 	if meta, ok := child.(*MetaBox); ok && f.Meta == nil {
 		f.Meta = meta
 	}
 	switch box := child.(type) {
 	case *FtypBox:
 		f.Ftyp = box
+		if f.Init == nil && len(f.Segments) == 0 {
+			// The init segment takes it if a moov follows
+			f.addTrailingPreMoofBoxes()
+			f.PreSegmentBoxes = append(f.PreSegmentBoxes, box)
+		} else {
+			f.addPreMoofBox(child, boxStartPos)
+			pending = true
+		}
 	case *MoovBox:
 		f.Moov = box
 		if stts := f.Moov.firstTrackStts(); stts != nil && len(stts.SampleCount) == 0 {
@@ -310,6 +333,7 @@ func (f *File) AddChild(child Box, boxStartPos uint64) {
 			f.Init.AddChild(f.Moov)
 		}
 		f.clearPreMoofBoxes() // They belong to the init segment, or to the progressive file
+		f.PreSegmentBoxes = nil
 	case *SidxBox:
 		// sidx boxes are either added to the File or to a later media segment.
 		// Since sidx boxes for a segment come before the moof, it is important that a new
@@ -325,10 +349,9 @@ func (f *File) AddChild(child Box, boxStartPos uint64) {
 		// and testing such a solution, that track is not deemed worth the effort for now.
 		switch {
 		case len(f.Segments) == 0 && lastChildType != "mdat":
-			if !f.addTrailingPreMoofBoxes() {
-				f.markPreMoofBoxesMisplaced() // Encoded after the sidx
-			}
+			f.addTrailingPreMoofBoxes()
 			f.AddSidx(box)
+			f.PreSegmentBoxes = append(f.PreSegmentBoxes, box)
 		case lastChildType == "mdat":
 			// Start a new segment since we cannot have sidx later in a segment
 			f.addTrailingPreMoofBoxes()
@@ -336,17 +359,16 @@ func (f *File) AddChild(child Box, boxStartPos uint64) {
 			f.AddMediaSegment(&MediaSegment{Styp: nil, StartPos: boxStartPos})
 			fallthrough
 		default:
-			f.markPreMoofBoxesMisplaced() // Boxes between the styp and the sidx are encoded after the sidx
+			f.addTrailingPreMoofBoxes() // To the StartBoxes of a segment without fragment
 			currSeg := f.Segments[len(f.Segments)-1]
 			currSeg.AddSidx(box)
+			currSeg.StartBoxes = append(currSeg.StartBoxes, box)
 		}
 	case *StypBox:
 		// Starts a new segment
-		if !f.addTrailingPreMoofBoxes() {
-			f.markPreMoofBoxesMisplaced() // Encoded after the styp
-		}
+		f.addTrailingPreMoofBoxes()
 		f.isFragmented = true
-		f.AddMediaSegment(&MediaSegment{Styp: box, StartPos: boxStartPos})
+		f.AddMediaSegment(&MediaSegment{Styp: box, StartBoxes: []Box{box}, StartPos: boxStartPos})
 	case *MoofBox:
 		f.isFragmented = true
 		moof := box
@@ -393,15 +415,15 @@ func (f *File) AddChild(child Box, boxStartPos uint64) {
 		if f.Moov != nil && !f.isFragmented {
 			break
 		}
-		f.preMoofBoxes = append(f.preMoofBoxes, child)
-		f.preMoofPos = append(f.preMoofPos, boxStartPos)
+		f.addPreMoofBox(child, boxStartPos)
+		pending = true
 	}
 	if afterMfra && f.isFragmented {
 		// Encode writes the mfra last, since readers find it from the end of the file
-		if isSegmentStructureBox(child) {
-			f.MisplacedBoxes = append(f.MisplacedBoxes, MisplacedBox{Type: child.Type(), Pos: boxStartPos})
-		} else {
+		if pending {
 			f.markPreMoofBoxesMisplaced()
+		} else {
+			f.MisplacedBoxes = append(f.MisplacedBoxes, MisplacedBox{Type: child.Type(), Pos: boxStartPos})
 		}
 	}
 	f.Children = append(f.Children, child)
@@ -418,36 +440,46 @@ func isSegmentStructureBox(b Box) bool {
 	return false
 }
 
-// addTrailingPreMoofBoxes adds the boxes that no moof followed to the children of the last fragment, after its
-// mdat, so that they are still encoded. They are not added to its Emsgs or Prfts, which only hold the boxes before
-// the moof. Before the first fragment, they go to the init segment. Without either, they have no place and keep
-// waiting for a moof, which is reported by returning false.
-func (f *File) addTrailingPreMoofBoxes() bool {
+// addPreMoofBox adds b at boxStartPos to the boxes waiting for a moof.
+func (f *File) addPreMoofBox(b Box, boxStartPos uint64) {
+	f.preMoofBoxes = append(f.preMoofBoxes, b)
+	f.preMoofPos = append(f.preMoofPos, boxStartPos)
+}
+
+// addTrailingPreMoofBoxes places the boxes that no moof followed after the boxes before them: after the mdat of the
+// last fragment, in the StartBoxes of a segment without fragment, at the end of the init segment, or in the
+// PreSegmentBoxes once there is a file-level sidx or if there is no init segment. Boxes after an mdat are not added
+// to the Emsgs or Prfts of its fragment, which only hold the boxes before the moof.
+func (f *File) addTrailingPreMoofBoxes() {
 	if len(f.preMoofBoxes) == 0 {
-		return true
+		return
 	}
 	seg := f.LastSegment()
 	switch {
 	case seg != nil && seg.LastFragment() != nil:
 		frag := seg.LastFragment()
 		frag.Children = append(frag.Children, f.preMoofBoxes...)
-	case seg == nil && f.Init != nil:
+	case seg != nil:
+		seg.StartBoxes = append(seg.StartBoxes, f.preMoofBoxes...)
+	case f.Init != nil && len(f.PreSegmentBoxes) == 0:
 		for _, b := range f.preMoofBoxes {
 			f.Init.AddChild(b)
 		}
 	default:
-		return false
+		f.PreSegmentBoxes = append(f.PreSegmentBoxes, f.preMoofBoxes...)
 	}
 	f.clearPreMoofBoxes()
-	return true
 }
 
-// addFinalPreMoofBoxes places the boxes that no moof followed at the end of the file. In a fragmented file, Encode
-// does not write the boxes that have no place, so they are misplaced.
+// addFinalPreMoofBoxes places the boxes that no moof followed at the end of a fragmented file. A file that is not
+// fragmented is encoded from its children, so it needs neither them nor PreSegmentBoxes.
 func (f *File) addFinalPreMoofBoxes() {
-	if !f.addTrailingPreMoofBoxes() && f.isFragmented {
-		f.markPreMoofBoxesMisplaced()
+	if !f.isFragmented {
+		f.clearPreMoofBoxes()
+		f.PreSegmentBoxes = nil
+		return
 	}
+	f.addTrailingPreMoofBoxes()
 }
 
 // markPreMoofBoxesMisplaced adds the boxes waiting for a moof to MisplacedBoxes, unless they are already there.
@@ -559,6 +591,38 @@ func (f *File) findAndReadMfra(r io.Reader) error {
 	return err
 }
 
+// forEachPreSegmentBox calls fn for each of the boxes between the init segment and the media segments, in the order
+// that Encode writes them, and stops at the first error.
+func (f *File) forEachPreSegmentBox(fn func(b Box) error) error {
+	asDecoded, nrSidx := true, 0
+	for _, b := range f.PreSegmentBoxes {
+		if sidx, ok := b.(*SidxBox); ok {
+			if nrSidx == len(f.Sidxs) || sidx != f.Sidxs[nrSidx] {
+				asDecoded = false
+				break
+			}
+			nrSidx++
+		}
+	}
+	asDecoded = asDecoded && nrSidx == len(f.Sidxs)
+	for _, b := range f.PreSegmentBoxes {
+		if _, ok := b.(*SidxBox); ok && !asDecoded {
+			continue
+		}
+		if err := fn(b); err != nil {
+			return err
+		}
+	}
+	if !asDecoded {
+		for _, sidx := range f.Sidxs {
+			if err := fn(sidx); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // AddSidx adds a sidx box to the File and not a MediaSegment.
 func (f *File) AddSidx(sidx *SidxBox) {
 	if len(f.Sidxs) == 0 {
@@ -582,13 +646,9 @@ func (f *File) Encode(w io.Writer) error {
 					return err
 				}
 			}
-			if len(f.Sidxs) > 0 {
-				for i := range f.Sidxs {
-					err := f.Sidxs[i].Encode(w)
-					if err != nil {
-						return err
-					}
-				}
+			err := f.forEachPreSegmentBox(func(b Box) error { return b.Encode(w) })
+			if err != nil {
+				return err
 			}
 			for _, seg := range f.Segments {
 				if f.EncOptimize&OptimizeTrun != 0 {
@@ -641,13 +701,9 @@ func (f *File) EncodeSW(sw bits.SliceWriter) error {
 					return err
 				}
 			}
-			if len(f.Sidxs) > 0 {
-				for i := range f.Sidxs {
-					err := f.Sidxs[i].EncodeSW(sw)
-					if err != nil {
-						return err
-					}
-				}
+			err := f.forEachPreSegmentBox(func(b Box) error { return b.EncodeSW(sw) })
+			if err != nil {
+				return err
 			}
 			for _, seg := range f.Segments {
 				if f.EncOptimize&OptimizeTrun != 0 {
@@ -1010,5 +1066,6 @@ func insertSidx(inFile *File, sidx *SidxBox) error {
 	inFile.Children = append(inFile.Children[:mediaStartIdx], append([]Box{sidx}, inFile.Children[mediaStartIdx:]...)...)
 	inFile.Sidx = sidx
 	inFile.Sidxs = []*SidxBox{sidx}
+	inFile.PreSegmentBoxes = append(inFile.PreSegmentBoxes, sidx)
 	return nil
 }

@@ -75,14 +75,25 @@ func (m *MfraBox) Size() uint64 {
 	return containerSize(m.Children)
 }
 
-// Encode - write mfra container to w
+// Encode - write mfra container to w.
+// The mfro box gets the size of the mfra box, as 14496-12 8.8.11 requires.
 func (m *MfraBox) Encode(w io.Writer) error {
+	m.setMfroSize()
 	return EncodeContainer(m, w)
 }
 
-// EncodeSW- write mfra container via sw
+// EncodeSW- write mfra container via sw.
+// The mfro box gets the size of the mfra box, as 14496-12 8.8.11 requires.
 func (m *MfraBox) EncodeSW(sw bits.SliceWriter) error {
+	m.setMfroSize()
 	return EncodeContainerSW(m, sw)
+}
+
+// setMfroSize sets parent_size of the mfro box to the size of m.
+func (m *MfraBox) setMfroSize() {
+	if m.Mfro != nil {
+		m.Mfro.ParentSize = uint32(m.Size())
+	}
 }
 
 // GetChildren - list of child boxes
