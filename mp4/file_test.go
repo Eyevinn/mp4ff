@@ -706,16 +706,13 @@ func encodeAll(t *testing.T, items ...mp4.BoxStructure) []byte {
 	return buf.Bytes()
 }
 
-// segmentSummaries lists the styp and sidx boxes of each segment, followed by the fragmentSummary of its fragments.
+// segmentSummaries lists the StartBoxes of each segment, followed by the fragmentSummary of its fragments.
 func segmentSummaries(f *mp4.File) [][]string {
 	var got [][]string
 	for _, seg := range f.Segments {
 		var parts []string
-		if seg.Styp != nil {
-			parts = append(parts, "styp")
-		}
-		for range seg.Sidxs {
-			parts = append(parts, "sidx")
+		for _, b := range seg.StartBoxes {
+			parts = append(parts, b.Type())
 		}
 		for _, frag := range seg.Fragments {
 			parts = append(parts, fragmentSummary(frag))
@@ -788,20 +785,299 @@ func TestDecodeTrailingBoxes(t *testing.T) {
 	}
 }
 
-// TestDecodeMisplacedBoxes checks that the boxes that the segment structure has no place for at their position are
-// listed in MisplacedBoxes, once each, with their type and position.
-func TestDecodeMisplacedBoxes(t *testing.T) {
+// boxTypes lists the types of boxes.
+func boxTypes(boxes []mp4.Box) []string {
+	var types []string
+	for _, b := range boxes {
+		types = append(types, b.Type())
+	}
+	return types
+}
+
+// TestDecodeKeepsBoxOrder checks that boxes outside the segment structure are kept where they are, in the StartBoxes of
+// a segment, in the PreSegmentBoxes of the file or with a fragment, so that the file encodes to the same bytes and
+// a sidx still references the right bytes.
+func TestDecodeKeepsBoxOrder(t *testing.T) {
+	init := mp4.CreateEmptyInit()
+	init.AddEmptyTrack(1000, "video", "und")
 	sidx := &mp4.SidxBox{ReferenceID: 1, Timescale: 1024, SidxRefs: []mp4.SidxRef{
 		{ReferencedSize: 1000, SubSegmentDuration: 1024, StartsWithSAP: 1, SAPType: 1}}}
+	free := mp4.NewFreeBox([]byte("pad"))
+	cases := []struct {
+		desc     string
+		items    []mp4.BoxStructure
+		wantPre  []string // types of PreSegmentBoxes
+		wantSegs [][]string
+	}{
+		{
+			desc: "between styp and sidx",
+			items: []mp4.BoxStructure{mp4.CreateStyp(), testUUID(), sidx, preMoofFragment(t, 1),
+				mp4.CreateStyp(), testUUID(), sidx, preMoofFragment(t, 2)},
+			wantSegs: [][]string{{"styp", "uuid", "sidx", "moof mdat"}, {"styp", "uuid", "sidx", "moof mdat"}},
+		},
+		{
+			desc:     "prft and emsg between styp and sidx",
+			items:    []mp4.BoxStructure{mp4.CreateStyp(), testPrft(1, 24), testEmsg(1), sidx, preMoofFragment(t, 1)},
+			wantSegs: [][]string{{"styp", "prft", "emsg", "sidx", "moof mdat"}},
+		},
+		{
+			desc:     "before and after sidx",
+			items:    []mp4.BoxStructure{mp4.CreateStyp(), testUUID(), sidx, preMoofFragment(t, 1, free)},
+			wantSegs: [][]string{{"styp", "uuid", "sidx", "free moof mdat"}},
+		},
+		{
+			desc:     "between two sidx boxes",
+			items:    []mp4.BoxStructure{mp4.CreateStyp(), sidx, testUUID(), sidx, preMoofFragment(t, 1)},
+			wantSegs: [][]string{{"styp", "sidx", "uuid", "sidx", "moof mdat"}},
+		},
+		{
+			desc:     "segment without fragment at the end",
+			items:    []mp4.BoxStructure{mp4.CreateStyp(), preMoofFragment(t, 1), mp4.CreateStyp(), free},
+			wantSegs: [][]string{{"styp", "moof mdat"}, {"styp", "free"}},
+		},
+		{
+			desc:     "segment without fragment",
+			items:    []mp4.BoxStructure{mp4.CreateStyp(), free, mp4.CreateStyp(), preMoofFragment(t, 1)},
+			wantSegs: [][]string{{"styp", "free"}, {"styp", "moof mdat"}},
+		},
+		{
+			desc:     "before a file-level sidx without init",
+			items:    []mp4.BoxStructure{testUUID(), sidx, preMoofFragment(t, 1)},
+			wantPre:  []string{"uuid", "sidx"},
+			wantSegs: [][]string{{"moof mdat"}},
+		},
+		{
+			desc:     "before the first styp without init",
+			items:    []mp4.BoxStructure{testUUID(), mp4.CreateStyp(), preMoofFragment(t, 1)},
+			wantPre:  []string{"uuid"},
+			wantSegs: [][]string{{"styp", "moof mdat"}},
+		},
+		{
+			desc:     "ftyp without moov",
+			items:    []mp4.BoxStructure{init.Ftyp, testUUID(), preMoofFragment(t, 1)},
+			wantPre:  []string{"ftyp"},
+			wantSegs: [][]string{{"uuid moof mdat"}},
+		},
+		{
+			desc:     "ftyp without moov before styp",
+			items:    []mp4.BoxStructure{init.Ftyp, testUUID(), mp4.CreateStyp(), preMoofFragment(t, 1)},
+			wantPre:  []string{"ftyp", "uuid"},
+			wantSegs: [][]string{{"styp", "moof mdat"}},
+		},
+		{
+			desc:     "between file-level sidx boxes",
+			items:    []mp4.BoxStructure{init.Ftyp, init.Moov, sidx, testUUID(), sidx, preMoofFragment(t, 1)},
+			wantPre:  []string{"sidx", "uuid", "sidx"},
+			wantSegs: [][]string{{"moof mdat"}},
+		},
+		{
+			desc:     "second ftyp",
+			items:    []mp4.BoxStructure{init.Ftyp, init.Moov, preMoofFragment(t, 1), init.Ftyp, preMoofFragment(t, 2)},
+			wantSegs: [][]string{{"moof mdat", "ftyp moof mdat"}},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.desc, func(t *testing.T) {
+			data := encodeAll(t, c.items...)
+			decoders := []struct {
+				name   string
+				decode func() (*mp4.File, error)
+			}{
+				{"DecodeFile", func() (*mp4.File, error) { return mp4.DecodeFile(bytes.NewReader(data)) }},
+				{"DecodeFileSR", func() (*mp4.File, error) { return mp4.DecodeFileSR(bits.NewFixedSliceReader(data)) }},
+			}
+			for _, d := range decoders {
+				f, err := d.decode()
+				if err != nil {
+					t.Fatalf("%s: %v", d.name, err)
+				}
+				if got := boxTypes(f.PreSegmentBoxes); !slices.Equal(got, c.wantPre) {
+					t.Errorf("%s: PreSegmentBoxes %q, want %q", d.name, got, c.wantPre)
+				}
+				got := segmentSummaries(f)
+				if diff := deep.Equal(got, c.wantSegs); diff != nil {
+					t.Errorf("%s: got %q, diff %v", d.name, got, diff)
+				}
+				if len(f.MisplacedBoxes) > 0 {
+					t.Errorf("%s: misplaced boxes %v", d.name, f.MisplacedBoxes)
+				}
+				var out bytes.Buffer
+				if err := f.Encode(&out); err != nil {
+					t.Fatalf("%s: encode: %v", d.name, err)
+				}
+				if !bytes.Equal(out.Bytes(), data) {
+					t.Errorf("%s: encoded %d bytes differ from the %d input bytes", d.name, out.Len(), len(data))
+				}
+				sw := bits.NewFixedSliceWriter(int(f.Size()))
+				if err := f.EncodeSW(sw); err != nil {
+					t.Fatalf("%s: EncodeSW: %v", d.name, err)
+				}
+				if !bytes.Equal(sw.Bytes(), data) {
+					t.Errorf("%s: EncodeSW gave %d bytes that differ from the %d input bytes", d.name,
+						len(sw.Bytes()), len(data))
+				}
+				var size uint64
+				if f.Init != nil {
+					size += f.Init.Size()
+				}
+				for _, b := range f.PreSegmentBoxes {
+					size += b.Size()
+				}
+				for _, seg := range f.Segments {
+					size += seg.Size()
+				}
+				if size != uint64(len(data)) {
+					t.Errorf("%s: init, PreSegmentBoxes and segments have %d bytes, want %d", d.name, size, len(data))
+				}
+			}
+		})
+	}
+}
+
+// TestEncodeChangedSidx checks that Encode writes a changed Styp, Sidxs or File.Sidxs instead of the decoded boxes,
+// with the other StartBoxes and PreSegmentBoxes after the styp and before the sidx boxes.
+func TestEncodeChangedSidx(t *testing.T) {
+	init := mp4.CreateEmptyInit()
+	init.AddEmptyTrack(1000, "video", "und")
+	sidx := &mp4.SidxBox{ReferenceID: 1, Timescale: 1024, SidxRefs: []mp4.SidxRef{
+		{ReferencedSize: 1000, SubSegmentDuration: 1024, StartsWithSAP: 1, SAPType: 1}}}
+	styp, newStyp := mp4.CreateStyp(), mp4.NewStyp("msdh", 0, []string{"msdh", "msix"})
+	uuid, frag := testUUID(), preMoofFragment(t, 1)
+	cases := []struct {
+		desc   string
+		items  []mp4.BoxStructure
+		change func(f *mp4.File)
+		want   []mp4.BoxStructure
+	}{
+		{
+			desc:  "segment sidx removed",
+			items: []mp4.BoxStructure{styp, uuid, sidx, frag},
+			change: func(f *mp4.File) {
+				f.Segments[0].Sidx, f.Segments[0].Sidxs = nil, nil
+			},
+			want: []mp4.BoxStructure{styp, uuid, frag},
+		},
+		{
+			desc:   "styp replaced",
+			items:  []mp4.BoxStructure{styp, sidx, uuid, sidx, frag},
+			change: func(f *mp4.File) { f.Segments[0].Styp = newStyp },
+			want:   []mp4.BoxStructure{newStyp, uuid, sidx, sidx, frag},
+		},
+		{
+			desc:   "file-level sidx removed",
+			items:  []mp4.BoxStructure{init.Ftyp, init.Moov, sidx, uuid, sidx, frag},
+			change: func(f *mp4.File) { f.Sidxs = f.Sidxs[:1] },
+			want:   []mp4.BoxStructure{init.Ftyp, init.Moov, uuid, sidx, frag},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.desc, func(t *testing.T) {
+			f, err := mp4.DecodeFile(bytes.NewReader(encodeAll(t, c.items...)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.change(f)
+			want := encodeAll(t, c.want...)
+			if got := encodeAll(t, f); !bytes.Equal(got, want) {
+				t.Errorf("Encode gave %d bytes that differ from the %d bytes wanted", len(got), len(want))
+			}
+			if size := f.Segments[0].Size(); f.Init == nil && size != uint64(len(want)) {
+				t.Errorf("segment size %d, want %d", size, len(want))
+			}
+		})
+	}
+}
+
+// TestEncodeMfraLast checks that a box after the mfra is encoded before it, that the mfro then ends the file with the
+// size of the mfra, also when the decoded value was wrong, and that the tfra entries still point at the moof boxes.
+func TestEncodeMfraLast(t *testing.T) {
+	styp, frag1, frag2 := mp4.CreateStyp(), preMoofFragment(t, 1), preMoofFragment(t, 2)
+	moofPos1 := styp.Size()
+	moofPos2 := moofPos1 + frag1.Size()
+	mfra := &mp4.MfraBox{}
+	if err := mfra.AddChild(&mp4.TfraBox{Version: 1, TrackID: 1, Entries: []mp4.TfraEntry{
+		{Time: 0, MoofOffset: moofPos1, TrafNumber: 1, TrunNumber: 1, SampleNumber: 1},
+		{Time: 1024, MoofOffset: moofPos2, TrafNumber: 1, TrunNumber: 1, SampleNumber: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mfra.AddChild(&mp4.MfroBox{}); err != nil {
+		t.Fatal(err)
+	}
+	uuid := testUUID()
+	data := encodeAll(t, styp, frag1, frag2, mfra, uuid)
+	mfroEnd := len(data) - int(uuid.Size())
+	binary.BigEndian.PutUint32(data[mfroEnd-4:mfroEnd], 0) // a wrong parent_size
+
+	f, err := mp4.DecodeFile(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantMisplaced := []mp4.MisplacedBox{{Type: "uuid", Pos: uint64(mfroEnd)}}
+	if diff := deep.Equal(f.MisplacedBoxes, wantMisplaced); diff != nil {
+		t.Errorf("misplaced boxes %v, diff %v", f.MisplacedBoxes, diff)
+	}
+	out := encodeAll(t, f)
+	if got, want := binary.BigEndian.Uint32(out[len(out)-4:]), uint32(mfra.Size()); got != want {
+		t.Errorf("mfro parent_size %d, want %d", got, want)
+	}
+	if !bytes.Equal(out, encodeAll(t, styp, frag1, frag2, uuid, mfra)) {
+		t.Errorf("encoded file is not styp, fragments, uuid and mfra")
+	}
+	g, err := mp4.DecodeFile(bytes.NewReader(out), mp4.WithDecodeFlags(mp4.DecISMFlag))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range g.Mfra.Tfra.Entries {
+		if typ := string(out[e.MoofOffset+4 : e.MoofOffset+8]); typ != "moof" {
+			t.Errorf("tfra moof_offset %d points at %s", e.MoofOffset, typ)
+		}
+	}
+}
+
+// TestDecodeSegmentWithUUIDBeforeSidx checks that a segment with a C2PA manifest box between its styp and its first
+// sidx, where c2pa-rs places it, encodes to the same bytes, so that the first sidx still references the moof.
+func TestDecodeSegmentWithUUIDBeforeSidx(t *testing.T) {
+	seg, err := os.ReadFile("testdata/interleaved_sidxs_segment.m4s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	styp, err := mp4.DecodeBoxSR(0, bits.NewFixedSliceReader(seg))
+	if err != nil || styp.Type() != "styp" {
+		t.Fatalf("first box: %v, %v", styp, err)
+	}
+	data := slices.Concat(seg[:styp.Size()], encodeAll(t, testUUID()), seg[styp.Size():])
+
+	f, err := mp4.DecodeFile(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.MisplacedBoxes) > 0 {
+		t.Errorf("misplaced boxes %v", f.MisplacedBoxes)
+	}
+	if got := segmentSummaries(f)[0][:3]; !slices.Equal(got, []string{"styp", "uuid", "sidx"}) {
+		t.Errorf("first segment starts with %q", got)
+	}
+	var out bytes.Buffer
+	if err := f.Encode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out.Bytes(), data) {
+		t.Errorf("encoded %d bytes differ from the %d input bytes", out.Len(), len(data))
+	}
+}
+
+// TestDecodeMisplacedBoxes checks that the boxes after the mfra, which Encode writes before it, are listed in
+// MisplacedBoxes, once each, with their type and position.
+func TestDecodeMisplacedBoxes(t *testing.T) {
 	mfra := &mp4.MfraBox{}
 	if err := mfra.AddChild(&mp4.TfraBox{Version: 1, TrackID: 1}); err != nil {
 		t.Fatal(err)
 	}
-	mfro := &mp4.MfroBox{}
-	if err := mfra.AddChild(mfro); err != nil {
+	if err := mfra.AddChild(&mp4.MfroBox{}); err != nil {
 		t.Fatal(err)
 	}
-	mfro.ParentSize = uint32(mfra.Size())
+	init := mp4.CreateEmptyInit()
+	init.AddEmptyTrack(1000, "video", "und")
 
 	cases := []struct {
 		desc      string
@@ -809,34 +1085,18 @@ func TestDecodeMisplacedBoxes(t *testing.T) {
 		misplaced []int // indices of the misplaced items
 	}{
 		{
-			desc:      "between styp and sidx",
-			items:     []mp4.BoxStructure{mp4.CreateStyp(), testUUID(), sidx, preMoofFragment(t, 1)},
-			misplaced: []int{1},
-		},
-		{
-			desc:      "before the first styp",
-			items:     []mp4.BoxStructure{testUUID(), mp4.CreateStyp(), preMoofFragment(t, 1)},
-			misplaced: []int{0},
-		},
-		{
-			desc:      "before the first styp and its sidx",
-			items:     []mp4.BoxStructure{testUUID(), mp4.CreateStyp(), sidx, preMoofFragment(t, 1)},
-			misplaced: []int{0},
-		},
-		{
-			desc:      "before a file-level sidx",
-			items:     []mp4.BoxStructure{testUUID(), sidx, preMoofFragment(t, 1)},
-			misplaced: []int{0},
-		},
-		{
-			desc: "after a segment without fragment",
-			items: []mp4.BoxStructure{mp4.CreateStyp(), preMoofFragment(t, 1), mp4.CreateStyp(),
-				mp4.NewFreeBox([]byte("pad"))},
-			misplaced: []int{3},
-		},
-		{
 			desc:      "after mfra",
 			items:     []mp4.BoxStructure{preMoofFragment(t, 1), mfra, testUUID()},
+			misplaced: []int{2},
+		},
+		{
+			desc:      "ftyp and uuid after mfra",
+			items:     []mp4.BoxStructure{preMoofFragment(t, 1), mfra, init.Ftyp, testUUID()},
+			misplaced: []int{2, 3},
+		},
+		{
+			desc:      "styp after mfra",
+			items:     []mp4.BoxStructure{preMoofFragment(t, 1), mfra, mp4.CreateStyp()},
 			misplaced: []int{2},
 		},
 		{

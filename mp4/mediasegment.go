@@ -9,10 +9,18 @@ import (
 )
 
 // MediaSegment is an MP4 Media Segment with one or more Fragments.
+//
+// A decoded segment lists its top-level boxes before the first fragment in StartBoxes, in decoded order: the styp,
+// the sidx boxes, and boxes before or between them, such as a C2PA manifest box. Boxes after the last sidx, or after
+// the styp of a segment without sidx, belong to the first fragment, where the first sidx reference starts.
+// Encode writes StartBoxes as they are while their styp and sidx boxes are Styp and Sidxs, in that order.
+// Otherwise, such as for a segment built in code or after Styp or Sidxs have been changed, it writes Styp, the other
+// StartBoxes and then Sidxs.
 type MediaSegment struct {
 	Styp        *StypBox
 	Sidx        *SidxBox   // The first sidx box in a segment
 	Sidxs       []*SidxBox // All sidx boxes in a segment
+	StartBoxes  []Box      // Top-level boxes before the first fragment, including Styp and Sidxs, in order
 	Fragments   []*Fragment
 	EncOptimize EncOptimize
 	StartPos    uint64 // Start position in file
@@ -66,6 +74,63 @@ func (s *MediaSegment) LastFragment() *Fragment {
 	return s.Fragments[len(s.Fragments)-1]
 }
 
+// startBoxesAsDecoded reports whether the styp and sidx boxes in StartBoxes are Styp and Sidxs, in that order, so
+// that StartBoxes can be written as it is.
+func (s *MediaSegment) startBoxesAsDecoded() bool {
+	if len(s.StartBoxes) == 0 {
+		return false
+	}
+	stypFound, nrSidx := false, 0
+	for _, b := range s.StartBoxes {
+		switch box := b.(type) {
+		case *StypBox:
+			if stypFound || box != s.Styp {
+				return false
+			}
+			stypFound = true
+		case *SidxBox:
+			if nrSidx == len(s.Sidxs) || box != s.Sidxs[nrSidx] {
+				return false
+			}
+			nrSidx++
+		}
+	}
+	return stypFound == (s.Styp != nil) && nrSidx == len(s.Sidxs)
+}
+
+// forEachStartBox calls fn for each box before the fragments, in the order that Encode writes them, and stops at the
+// first error.
+func (s *MediaSegment) forEachStartBox(fn func(b Box) error) error {
+	if s.startBoxesAsDecoded() {
+		for _, b := range s.StartBoxes {
+			if err := fn(b); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if s.Styp != nil {
+		if err := fn(s.Styp); err != nil {
+			return err
+		}
+	}
+	for _, b := range s.StartBoxes {
+		switch b.(type) {
+		case *StypBox, *SidxBox:
+			continue
+		}
+		if err := fn(b); err != nil {
+			return err
+		}
+	}
+	for _, sidx := range s.Sidxs {
+		if err := fn(sidx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ParseSenc parses any deferred senc boxes in all fragments using encryption info from the init segment.
 // This is needed when the init segment is in a separate file and was not available during decoding.
 func (s *MediaSegment) ParseSenc(init *InitSegment) error {
@@ -81,12 +146,10 @@ func (s *MediaSegment) ParseSenc(init *InitSegment) error {
 // Size - return size of media segment
 func (s *MediaSegment) Size() uint64 {
 	var size uint64 = 0
-	if s.Styp != nil {
-		size += s.Styp.Size()
-	}
-	for _, sidx := range s.Sidxs {
-		size += sidx.Size()
-	}
+	_ = s.forEachStartBox(func(b Box) error {
+		size += b.Size()
+		return nil
+	})
 	for _, f := range s.Fragments {
 		size += f.Size()
 	}
@@ -94,23 +157,13 @@ func (s *MediaSegment) Size() uint64 {
 }
 
 // Encode - Write MediaSegment via writer.
-// The styp and sidx boxes are written with one Write call each, and the fragments as described for
-// Fragment.Encode, so a buffered writer still saves a few small writes when w is a file.
+// The styp, sidx and other boxes before the fragments are written with one Write call each, and the fragments as
+// described for Fragment.Encode, so a buffered writer still saves a few small writes when w is a file.
 // See the package documentation section "Writing files and segments efficiently".
 func (s *MediaSegment) Encode(w io.Writer) error {
-	if s.Styp != nil {
-		err := s.Styp.Encode(w)
-		if err != nil {
-			return err
-		}
-	}
-	if len(s.Sidxs) > 0 {
-		for i := range s.Sidxs {
-			err := s.Sidxs[i].Encode(w)
-			if err != nil {
-				return err
-			}
-		}
+	err := s.forEachStartBox(func(b Box) error { return b.Encode(w) })
+	if err != nil {
+		return err
 	}
 	for _, f := range s.Fragments {
 		f.EncOptimize = s.EncOptimize
@@ -124,19 +177,9 @@ func (s *MediaSegment) Encode(w io.Writer) error {
 
 // EncodeSW - Write MediaSegment via SliceWriter
 func (s *MediaSegment) EncodeSW(sw bits.SliceWriter) error {
-	if s.Styp != nil {
-		err := s.Styp.EncodeSW(sw)
-		if err != nil {
-			return err
-		}
-	}
-	if len(s.Sidxs) > 0 {
-		for i := range s.Sidxs {
-			err := s.Sidxs[i].EncodeSW(sw)
-			if err != nil {
-				return err
-			}
-		}
+	err := s.forEachStartBox(func(b Box) error { return b.EncodeSW(sw) })
+	if err != nil {
+		return err
 	}
 	for _, f := range s.Fragments {
 		f.EncOptimize = s.EncOptimize
@@ -150,19 +193,9 @@ func (s *MediaSegment) EncodeSW(sw bits.SliceWriter) error {
 
 // Info - write box tree with indent for each level
 func (s *MediaSegment) Info(w io.Writer, specificBoxLevels, indent, indentStep string) error {
-	if s.Styp != nil {
-		err := s.Styp.Info(w, specificBoxLevels, indent, indentStep)
-		if err != nil {
-			return err
-		}
-	}
-	if len(s.Sidxs) > 0 {
-		for i := range s.Sidxs {
-			err := s.Sidxs[i].Info(w, specificBoxLevels, indent, indentStep)
-			if err != nil {
-				return err
-			}
-		}
+	err := s.forEachStartBox(func(b Box) error { return b.Info(w, specificBoxLevels, indent, indentStep) })
+	if err != nil {
+		return err
 	}
 	for _, f := range s.Fragments {
 		err := f.Info(w, specificBoxLevels, indent, indentStep)
@@ -259,11 +292,15 @@ func (s *MediaSegment) CommonSampleDuration(trex *TrexBox) (uint32, error) {
 
 // FirstBox returns the first box in the segment, or an error if no boxes are found.
 func (s *MediaSegment) FirstBox() (Box, error) {
-	if s.Styp != nil {
-		return s.Styp, nil
-	}
-	if len(s.Sidxs) > 0 {
-		return s.Sidxs[0], nil
+	var first Box
+	_ = s.forEachStartBox(func(b Box) error {
+		if first == nil {
+			first = b
+		}
+		return nil
+	})
+	if first != nil {
+		return first, nil
 	}
 	if len(s.Fragments) > 0 {
 		if len(s.Fragments[0].Children) > 0 {

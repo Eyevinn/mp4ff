@@ -20,17 +20,22 @@ For fragmented files, the following high-level attributes are used:
 
   - Init is an [*InitSegment] and contains a ftyp and a moov box and provides the
     general metadata for a fragmented file, track definitions including time scale and sample descriptors.
-    It corresponds to a CMAF header. It can also contain one or more sidx boxes, and keeps any boxes
-    between ftyp and moov, such as a C2PA manifest box.
+    It corresponds to a CMAF header. It keeps any boxes between ftyp and moov, such as a C2PA manifest box.
+  - PreSegmentBoxes are the boxes between the init segment and the first media segment, in order, such as
+    the sidx boxes of a DASH OnDemand file, which are also available as Sidx and Sidxs.
   - Segments is a slice of [*MediaSegment] which start with an optional [StypBox],
-    possibly one or more [SidxBox] and then one or more [Fragment].
+    possibly one or more [SidxBox] and then one or more [Fragment]. The boxes before the first fragment,
+    such as a C2PA manifest box between the styp and the sidx, are listed in order in StartBoxes.
   - [Fragment] is a mp4 fragment with exactly one [MoofBox] followed by a [MdatBox] where the latter
     contains the media data. It has one or more [TrunBox] containing the metadata for the samples.
     Other top-level boxes before the moof, such as emsg, prft, free or a C2PA uuid box, belong to the
     fragment and are listed with it in Children. The emsg and prft boxes are also available as
     Emsgs and Prfts. Boxes after the last mdat of a segment follow the mdat in the Children of its last
-    fragment. Boxes that this structure has no place for at their position, such as a box after the mfra,
-    are listed in the MisplacedBoxes attribute of [File].
+    fragment.
+
+A decoded fragmented file is encoded with its top-level boxes in the decoded order. The only exception is a box
+after the mfra, which is written before the mfra so that readers find the mfra from the end of the file, and
+which is listed in the MisplacedBoxes attribute of [File].
 
 It should be noted that it is sometimes hard to decide what should belong to a Segment or Fragment.
 

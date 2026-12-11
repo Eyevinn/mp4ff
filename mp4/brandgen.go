@@ -490,8 +490,7 @@ func (s *MediaSegment) indexedFormatProblem() string {
 }
 
 // firstSidxCoversSegment reports whether the first sidx references all bytes
-// that follow it in the segment. MediaSegment encodes its sidx boxes before
-// its fragments.
+// that follow it in the segment, as MediaSegment.Encode writes it.
 func (s *MediaSegment) firstSidxCoversSegment() bool {
 	sidx := s.Sidxs[0]
 	referenced := sidx.FirstOffset
@@ -499,9 +498,16 @@ func (s *MediaSegment) firstSidxCoversSegment() bool {
 		referenced += uint64(ref.ReferencedSize)
 	}
 	var following uint64
-	for _, other := range s.Sidxs[1:] {
-		following += other.Size()
-	}
+	afterSidx := false
+	_ = s.forEachStartBox(func(b Box) error {
+		switch {
+		case afterSidx:
+			following += b.Size()
+		case b == sidx:
+			afterSidx = true
+		}
+		return nil
+	})
 	for _, f := range s.Fragments {
 		following += f.Size()
 	}
