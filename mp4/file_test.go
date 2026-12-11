@@ -785,6 +785,182 @@ func TestDecodeTrailingBoxes(t *testing.T) {
 	}
 }
 
+// chunkSummaries lists the StartBoxes of each segment, followed by the top-level boxes of each of its fragments, with
+// the major brand of each styp.
+func chunkSummaries(f *mp4.File) [][]string {
+	name := func(b mp4.Box) string {
+		if styp, ok := b.(*mp4.StypBox); ok {
+			return "styp:" + styp.MajorBrand()
+		}
+		return b.Type()
+	}
+	var got [][]string
+	for _, seg := range f.Segments {
+		var parts []string
+		for _, b := range seg.StartBoxes {
+			parts = append(parts, name(b))
+		}
+		for _, frag := range seg.Fragments {
+			var boxes []string
+			for _, c := range frag.Children {
+				boxes = append(boxes, name(c))
+			}
+			parts = append(parts, strings.Join(boxes, " "))
+		}
+		got = append(got, parts)
+	}
+	return got
+}
+
+// TestDecodeChunkStyp checks that a styp of a CMAF chunk or fragment, with cmfl, cmfr or cmff but not cmfs, stays
+// with the fragment after it instead of starting a segment, unless it comes first or a sidx or DecStartOnMoof starts
+// a segment there, and that the file encodes to the same bytes.
+func TestDecodeChunkStyp(t *testing.T) {
+	cmfs := mp4.NewStyp(mp4.BrandCmfs, 0, []string{mp4.BrandCmfs, mp4.BrandCmff, mp4.BrandCmfl})
+	cmff := mp4.NewStyp(mp4.BrandCmff, 0, []string{mp4.BrandCmff, mp4.BrandCmfl})
+	cmfl := mp4.NewStyp(mp4.BrandCmfl, 0, []string{mp4.BrandCmfl})
+	cmfr := mp4.NewStyp(mp4.BrandCmfr, 0, []string{mp4.BrandCmfr})
+	msdh := mp4.NewStyp(mp4.BrandMsdh, 0, []string{mp4.BrandMsdh, mp4.BrandMsix})
+	sidx := &mp4.SidxBox{ReferenceID: 1, Timescale: 1024, SidxRefs: []mp4.SidxRef{
+		{ReferencedSize: 1000, SubSegmentDuration: 1024, StartsWithSAP: 1, SAPType: 1}}}
+
+	// A file-level sidx with one reference per segment of two chunks, where the second segment starts with cmff
+	var segs [2][]byte
+	for i, first := range []*mp4.StypBox{cmfs, cmff} {
+		nr := uint32(2*i + 1)
+		segs[i] = encodeAll(t, first, preMoofFragment(t, nr), cmfl, preMoofFragment(t, nr+1))
+	}
+	fileSidx := &mp4.SidxBox{ReferenceID: 1, Timescale: 1024}
+	for _, seg := range segs {
+		fileSidx.SidxRefs = append(fileSidx.SidxRefs, mp4.SidxRef{ReferencedSize: uint32(len(seg)),
+			SubSegmentDuration: 2048, StartsWithSAP: 1, SAPType: 1})
+	}
+
+	cases := []struct {
+		desc    string
+		data    []byte
+		flags   mp4.DecFileFlags
+		wantPre []string // types of PreSegmentBoxes
+		want    [][]string
+	}{
+		{
+			desc: "chunks of one segment",
+			data: encodeAll(t, cmfs, preMoofFragment(t, 1), cmfl, preMoofFragment(t, 2),
+				cmfl, preMoofFragment(t, 3), cmfl, preMoofFragment(t, 4)),
+			want: [][]string{{"styp:cmfs", "moof mdat", "styp:cmfl moof mdat", "styp:cmfl moof mdat",
+				"styp:cmfl moof mdat"}},
+		},
+		{
+			desc: "chunks of fragments in two segments",
+			data: encodeAll(t, cmfs, preMoofFragment(t, 1), cmfl, preMoofFragment(t, 2), cmff, preMoofFragment(t, 3),
+				cmfs, preMoofFragment(t, 4), cmfr, preMoofFragment(t, 5, testPrft(1, 24))),
+			want: [][]string{
+				{"styp:cmfs", "moof mdat", "styp:cmfl moof mdat", "styp:cmff moof mdat"},
+				{"styp:cmfs", "moof mdat", "styp:cmfr prft moof mdat"},
+			},
+		},
+		{
+			desc: "chunk styp first",
+			data: encodeAll(t, cmfl, preMoofFragment(t, 1), cmfl, preMoofFragment(t, 2)),
+			want: [][]string{{"styp:cmfl", "moof mdat", "styp:cmfl moof mdat"}},
+		},
+		{
+			desc: "styp without CMAF brands",
+			data: encodeAll(t, msdh, preMoofFragment(t, 1), msdh, preMoofFragment(t, 2)),
+			want: [][]string{{"styp:msdh", "moof mdat"}, {"styp:msdh", "moof mdat"}},
+		},
+		{
+			desc: "chunk styp before sidx",
+			data: encodeAll(t, cmfs, sidx, preMoofFragment(t, 1), cmff, testUUID(), sidx, preMoofFragment(t, 2)),
+			want: [][]string{{"styp:cmfs", "sidx", "moof mdat"}, {"styp:cmff", "uuid", "sidx", "moof mdat"}},
+		},
+		{
+			desc: "two chunk styps before sidx",
+			data: encodeAll(t, cmfs, preMoofFragment(t, 1), cmfl, cmfl, sidx, preMoofFragment(t, 2)),
+			want: [][]string{{"styp:cmfs", "moof mdat styp:cmfl styp:cmfl"}, {"sidx", "moof mdat"}},
+		},
+		{
+			desc:  "DecStartOnMoof",
+			data:  encodeAll(t, cmfs, preMoofFragment(t, 1), cmfl, preMoofFragment(t, 2)),
+			flags: mp4.DecStartOnMoof,
+			want:  [][]string{{"styp:cmfs", "moof mdat"}, {"styp:cmfl", "moof mdat"}},
+		},
+		{
+			desc:    "file-level sidx",
+			data:    slices.Concat(encodeAll(t, fileSidx), segs[0], segs[1]),
+			wantPre: []string{"sidx"},
+			want: [][]string{
+				{"styp:cmfs", "moof mdat", "styp:cmfl moof mdat"},
+				{"styp:cmff", "moof mdat", "styp:cmfl moof mdat"},
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.desc, func(t *testing.T) {
+			decoders := []struct {
+				name   string
+				decode func() (*mp4.File, error)
+			}{
+				{"DecodeFile", func() (*mp4.File, error) {
+					return mp4.DecodeFile(bytes.NewReader(c.data), mp4.WithDecodeFlags(c.flags))
+				}},
+				{"DecodeFileSR", func() (*mp4.File, error) {
+					return mp4.DecodeFileSR(bits.NewFixedSliceReader(c.data), mp4.WithDecodeFlags(c.flags))
+				}},
+			}
+			for _, d := range decoders {
+				f, err := d.decode()
+				if err != nil {
+					t.Fatalf("%s: %v", d.name, err)
+				}
+				if got := boxTypes(f.PreSegmentBoxes); !slices.Equal(got, c.wantPre) {
+					t.Errorf("%s: PreSegmentBoxes %q, want %q", d.name, got, c.wantPre)
+				}
+				if diff := deep.Equal(chunkSummaries(f), c.want); diff != nil {
+					t.Errorf("%s: got %q, diff %v", d.name, chunkSummaries(f), diff)
+				}
+				var pos uint64
+				for _, b := range f.PreSegmentBoxes {
+					pos += b.Size()
+				}
+				for i, seg := range f.Segments {
+					if seg.StartPos != pos {
+						t.Errorf("%s: segment %d starts at %d, want %d", d.name, i+1, seg.StartPos, pos)
+					}
+					if seg.Styp != nil && seg.StartBoxes[0] != seg.Styp {
+						t.Errorf("%s: segment %d: Styp is not the first of StartBoxes", d.name, i+1)
+					}
+					for _, b := range seg.StartBoxes {
+						pos += b.Size()
+					}
+					for j, frag := range seg.Fragments {
+						if frag.StartPos != pos {
+							t.Errorf("%s: fragment %d of segment %d starts at %d, want %d", d.name, j+1, i+1,
+								frag.StartPos, pos)
+						}
+						pos += frag.Size()
+					}
+				}
+				var out bytes.Buffer
+				if err := f.Encode(&out); err != nil {
+					t.Fatalf("%s: encode: %v", d.name, err)
+				}
+				if !bytes.Equal(out.Bytes(), c.data) {
+					t.Errorf("%s: encoded %d bytes differ from the %d input bytes", d.name, out.Len(), len(c.data))
+				}
+				sw := bits.NewFixedSliceWriter(int(f.Size()))
+				if err := f.EncodeSW(sw); err != nil {
+					t.Fatalf("%s: EncodeSW: %v", d.name, err)
+				}
+				if !bytes.Equal(sw.Bytes(), c.data) {
+					t.Errorf("%s: EncodeSW gave %d bytes that differ from the %d input bytes", d.name,
+						len(sw.Bytes()), len(c.data))
+				}
+			}
+		})
+	}
+}
+
 // boxTypes lists the types of boxes.
 func boxTypes(boxes []mp4.Box) []string {
 	var types []string

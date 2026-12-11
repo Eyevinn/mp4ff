@@ -297,6 +297,13 @@ func (f *File) Size() uint64 {
 //
 // An ftyp in a file without moov is one of the PreSegmentBoxes, and a later ftyp is kept like the boxes above.
 // Boxes after the mfra are listed in MisplacedBoxes.
+//
+// A styp starts a new media segment, unless it is the styp of a CMAF chunk or fragment that does not start a CMAF
+// segment: its brands include cmfl, cmfr or cmff, but not cmfs (ISO/IEC 23000-19:2024 7.3.2.3 to 7.3.2.5 and
+// 7.3.3.1). After a fragment, such a chunk styp is kept like the boxes above, in the fragment of the next moof. If it
+// is the first of the boxes before a sidx or moof that starts a new segment anyway, it is the Styp of that segment
+// instead. A sidx after an mdat starts a segment, and so does a moof where a sidx or tfra puts a segment boundary, or
+// every moof with DecStartOnMoof.
 func (f *File) AddChild(child Box, boxStartPos uint64) {
 	lastChildType := ""
 	// The boxes waiting for a moof are the last children, so look at the box before them
@@ -353,10 +360,12 @@ func (f *File) AddChild(child Box, boxStartPos uint64) {
 			f.AddSidx(box)
 			f.PreSegmentBoxes = append(f.PreSegmentBoxes, box)
 		case lastChildType == "mdat":
-			// Start a new segment since we cannot have sidx later in a segment
-			f.addTrailingPreMoofBoxes()
-			f.isFragmented = true
-			f.AddMediaSegment(&MediaSegment{Styp: nil, StartPos: boxStartPos})
+			// Start a new segment since we cannot have sidx later in a segment. A waiting chunk styp starts it, and
+			// otherwise the boxes before the sidx trail the last fragment.
+			if f.waitingStyp() == nil {
+				f.addTrailingPreMoofBoxes()
+			}
+			f.startSegment(boxStartPos)
 			fallthrough
 		default:
 			f.addTrailingPreMoofBoxes() // To the StartBoxes of a segment without fragment
@@ -365,6 +374,12 @@ func (f *File) AddChild(child Box, boxStartPos uint64) {
 			currSeg.StartBoxes = append(currSeg.StartBoxes, box)
 		}
 	case *StypBox:
+		if seg := f.LastSegment(); seg != nil && seg.LastFragment() != nil && isChunkStyp(box) {
+			// Waits for the next moof, which decides whether the styp starts a segment
+			f.addPreMoofBox(child, boxStartPos)
+			pending = true
+			break
+		}
 		// Starts a new segment
 		f.addTrailingPreMoofBoxes()
 		f.isFragmented = true
@@ -373,16 +388,14 @@ func (f *File) AddChild(child Box, boxStartPos uint64) {
 		f.isFragmented = true
 		moof := box
 		moof.StartPos = boxStartPos
-		fragStart := boxStartPos
-		if len(f.preMoofBoxes) > 0 {
-			fragStart = f.preMoofPos[0]
-		}
+		fragStart := f.fragmentStart(boxStartPos)
 		// A segment without fragment was started by a styp or sidx box, and this moof belongs to it.
 		// A sidx references the first box of a fragment, while a tfra points to its moof
 		lastSeg := f.LastSegment()
 		if lastSeg == nil || (len(lastSeg.Fragments) > 0 && (f.segmentStartsAt(fragStart) ||
 			(fragStart != boxStartPos && f.segmentStartsAt(boxStartPos)))) {
-			f.startSegment(fragStart)
+			f.startSegment(boxStartPos)
+			fragStart = f.fragmentStart(boxStartPos) // after a waiting chunk styp that now starts the segment
 		}
 		frag := &Fragment{StartPos: fragStart, Children: make([]Box, 0, len(f.preMoofBoxes)+2)}
 		for _, b := range f.preMoofBoxes {
@@ -427,6 +440,14 @@ func (f *File) AddChild(child Box, boxStartPos uint64) {
 		}
 	}
 	f.Children = append(f.Children, child)
+}
+
+// isChunkStyp reports whether styp is the styp of a CMAF chunk or fragment that does not start a CMAF segment: its
+// brands include the chunk brand cmfl or cmfr, or the fragment brand cmff, but not the segment brand cmfs
+// (ISO/IEC 23000-19:2024 7.3.2.3 to 7.3.2.5 and 7.3.3.1).
+func isChunkStyp(styp *StypBox) bool {
+	has := func(brand string) bool { return styp.MajorBrand() == brand || styp.HasCompatibleBrand(brand) }
+	return !has(BrandCmfs) && (has(BrandCmfl) || has(BrandCmfr) || has(BrandCmff))
 }
 
 // isSegmentStructureBox reports whether b is one of the top-level boxes that make up the init segment, media
@@ -530,16 +551,44 @@ func (f *File) segmentStartsAt(boxStartPos uint64) bool {
 	return segStart
 }
 
-// startSegment starts a new media segment without styp at boxStartPos.
+// fragmentStart returns where the fragment of a moof at moofPos starts: at the first box waiting for the moof, if any.
+func (f *File) fragmentStart(moofPos uint64) uint64 {
+	if len(f.preMoofBoxes) > 0 {
+		return f.preMoofPos[0]
+	}
+	return moofPos
+}
+
+// waitingStyp returns the first box waiting for a moof if it is a styp, which is then a CMAF chunk styp that did not
+// start a segment when it was added. It returns nil otherwise, and if another styp waits too, since the StartBoxes of
+// a segment hold no styp other than its Styp.
+func (f *File) waitingStyp() *StypBox {
+	if len(f.preMoofBoxes) == 0 {
+		return nil
+	}
+	styp, ok := f.preMoofBoxes[0].(*StypBox)
+	if !ok {
+		return nil
+	}
+	for _, b := range f.preMoofBoxes[1:] {
+		if _, ok := b.(*StypBox); ok {
+			return nil
+		}
+	}
+	return styp
+}
+
+// startSegment starts a new media segment at the first box waiting for a moof, or at boxStartPos if none waits. A
+// waiting styp given by waitingStyp becomes the Styp of the segment and no longer waits.
 func (f *File) startSegment(boxStartPos uint64) {
 	f.isFragmented = true
-	ms := MediaSegment{
-		Styp:        nil,
-		Fragments:   nil,
-		EncOptimize: OptimizeNone,
-		StartPos:    boxStartPos,
+	if styp := f.waitingStyp(); styp != nil {
+		f.AddMediaSegment(&MediaSegment{Styp: styp, StartBoxes: []Box{styp}, StartPos: f.preMoofPos[0]})
+		f.preMoofBoxes, f.preMoofPos = f.preMoofBoxes[1:], f.preMoofPos[1:]
+		f.nrMisplaced = max(f.nrMisplaced-1, 0)
+		return
 	}
-	f.AddMediaSegment(&ms)
+	f.AddMediaSegment(&MediaSegment{StartPos: f.fragmentStart(boxStartPos)})
 }
 
 // findAndReadMfra tries to find a tfra box inside an mfra box at the end of the file
