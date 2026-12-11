@@ -142,14 +142,14 @@ func (b *brandIssues) checkTypeBoxBrands(major string, compatible []string, need
 
 func (f *File) checkFtypBrands() []BrandIssue {
 	b := &brandIssues{box: "ftyp"}
-	major, compatible := f.Ftyp.MajorBrand(), f.Ftyp.CompatibleBrands()
-	claimed := claimedBrands(major, compatible)
+	ftyp := f.Ftyp
+	major, compatible := ftyp.MajorBrand(), ftyp.CompatibleBrands()
 	needs := isoBrandNeeds(f.Children)
 	b.checkTypeBoxBrands(major, compatible, needs)
 
 	if f.Moov != nil {
 		for _, cb := range codecBrands([]Box{f.Moov}) {
-			if slices.Contains(claimed, cb) {
+			if ftyp.HasBrand(cb) {
 				continue
 			}
 			switch cb {
@@ -164,15 +164,15 @@ func (f *File) checkFtypBrands() []BrandIssue {
 	}
 
 	largeSaiz := usesLargeSaiz(f.Children)
-	if largeSaiz && !slices.Contains(claimed, BrandSaie) {
+	if largeSaiz && !ftyp.HasBrand(BrandSaie) {
 		b.add(BrandError, "saiz version 1 or 2 needs the saie brand (ISO/IEC 14496-12 E.20)")
 	}
 
-	if slices.Contains(claimed, BrandCmfc) || slices.Contains(claimed, BrandCmf2) {
+	if ftyp.HasBrand(BrandCmfc) || ftyp.HasBrand(BrandCmf2) {
 		f.checkCMAFHeaderBrands(b, major, needs, largeSaiz)
 	}
 
-	if slices.Contains(claimed, BrandDash) && !f.hasSidx() {
+	if ftyp.HasBrand(BrandDash) && !f.hasSidx() {
 		b.add(BrandWarning, "dash declares an Indexed Self-Initializing Media Segment, "+
 			"but there is no sidx (ISO/IEC 23009-1 6.3.6.2)")
 	}
@@ -231,8 +231,8 @@ func (f *File) hasSidx() bool {
 // which is the last segment of the file if isLast.
 func (s *MediaSegment) checkStypBrands(segNr int, isLast bool) []BrandIssue {
 	b := &brandIssues{box: "styp", segment: segNr}
-	major, compatible := s.Styp.MajorBrand(), s.Styp.CompatibleBrands()
-	claimed := claimedBrands(major, compatible)
+	styp := s.Styp
+	major, compatible := styp.MajorBrand(), styp.CompatibleBrands()
 	var boxes []Box
 	_ = s.forEachStartBox(func(b Box) error {
 		boxes = append(boxes, b)
@@ -243,20 +243,20 @@ func (s *MediaSegment) checkStypBrands(segNr int, isLast bool) []BrandIssue {
 	}
 	b.checkTypeBoxBrands(major, compatible, isoBrandNeeds(boxes))
 
-	if slices.Contains(claimed, BrandMsdh) {
+	if styp.HasBrand(BrandMsdh) {
 		if p := s.simpleFormatProblem(); p != "" {
 			b.add(BrandError, "msdh is claimed, but %s (ISO/IEC 23009-1 6.3.5.3)", p)
 		}
 	}
-	if slices.Contains(claimed, BrandMsix) {
+	if styp.HasBrand(BrandMsix) {
 		if p := s.indexedFormatProblem(); p != "" {
 			b.add(BrandError, "msix is claimed, but %s (ISO/IEC 23009-1 6.3.5.4)", p)
 		}
 	}
-	if slices.Contains(claimed, BrandLmsg) && !isLast {
+	if styp.HasBrand(BrandLmsg) && !isLast {
 		b.add(BrandError, "lmsg is claimed, but this is not the last segment (ISO/IEC 23009-1 7.3.1)")
 	}
-	if slices.Contains(claimed, BrandCmfr) {
+	if styp.HasBrand(BrandCmfr) {
 		if sync, known := s.firstSampleIsSync(); known && !sync {
 			b.add(BrandError, "cmfr is claimed, but the first sample is not a sync sample (ISO/IEC 23000-19 7.3.2.5)")
 		}
