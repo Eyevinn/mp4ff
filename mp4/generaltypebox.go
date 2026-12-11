@@ -82,6 +82,11 @@ func (b *generalTypeBox) HasCompatibleBrand(brand string) bool {
 	return false
 }
 
+// HasBrand reports whether brand is the major brand or one of the compatible brands.
+func (b *generalTypeBox) HasBrand(brand string) bool {
+	return string(b.data[:4]) == brand || b.HasCompatibleBrand(brand)
+}
+
 // clone returns a deep copy.
 func (b *generalTypeBox) clone() generalTypeBox {
 	data := make([]byte, len(b.data))

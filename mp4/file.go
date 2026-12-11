@@ -446,8 +446,8 @@ func (f *File) AddChild(child Box, boxStartPos uint64) {
 // brands include the chunk brand cmfl or cmfr, or the fragment brand cmff, but not the segment brand cmfs
 // (ISO/IEC 23000-19:2024 7.3.2.3 to 7.3.2.5 and 7.3.3.1).
 func isChunkStyp(styp *StypBox) bool {
-	has := func(brand string) bool { return styp.MajorBrand() == brand || styp.HasCompatibleBrand(brand) }
-	return !has(BrandCmfs) && (has(BrandCmfl) || has(BrandCmfr) || has(BrandCmff))
+	return !styp.HasBrand(BrandCmfs) &&
+		(styp.HasBrand(BrandCmfl) || styp.HasBrand(BrandCmfr) || styp.HasBrand(BrandCmff))
 }
 
 // isSegmentStructureBox reports whether b is one of the top-level boxes that make up the init segment, media
