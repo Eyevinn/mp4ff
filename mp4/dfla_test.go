@@ -178,3 +178,85 @@ func TestDfLaEncodeInfo(t *testing.T) {
 			len(decoded.MetadataBlocks), len(dfla.MetadataBlocks))
 	}
 }
+
+func TestDfLaDecodeBounds(t *testing.T) {
+	// Sibling box bytes appended after dfLa to ensure DecodeDfLaSR does not read past its payload.
+	sibling := []byte{0, 0, 0, 8, 'f', 'r', 'e', 'e'}
+
+	tests := []struct {
+		name    string
+		payload []byte
+	}{
+		{
+			name:    "payload shorter than fullbox header",
+			payload: []byte{0, 0},
+		},
+		{
+			name:    "truncated metadata block header",
+			payload: []byte{0, 0, 0, 0, 0x80, 0x00},
+		},
+		{
+			name:    "metadata block length exceeds payload",
+			payload: []byte{0, 0, 0, 0, 0x80, 0x00, 0x00, 0x06, 0x01, 0x02},
+		},
+		{
+			name:    "trailing bytes after last block",
+			payload: []byte{0, 0, 0, 0, 0x80, 0x00, 0x00, 0x01, 0xaa, 0xbb},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			boxSize := uint32(8 + len(tc.payload))
+			raw := make([]byte, 0, int(boxSize)+len(sibling))
+			raw = append(raw, byte(boxSize>>24), byte(boxSize>>16), byte(boxSize>>8), byte(boxSize))
+			raw = append(raw, 'd', 'f', 'L', 'a')
+			raw = append(raw, tc.payload...)
+			raw = append(raw, sibling...)
+
+			sr := bits.NewFixedSliceReader(raw)
+			if _, err := mp4.DecodeBoxSR(0, sr); err == nil {
+				t.Fatalf("DecodeBoxSR(%s) = nil, want error", tc.name)
+			}
+			if sr.GetPos() > int(boxSize) {
+				t.Fatalf("DecodeBoxSR(%s) read to pos %d past box end %d", tc.name, sr.GetPos(), boxSize)
+			}
+		})
+	}
+}
+
+func TestDfLaEncodeNormalizesLengthAndLastFlag(t *testing.T) {
+	dfla := &mp4.DfLaBox{
+		MetadataBlocks: []mp4.FLACMetadataBlock{
+			{
+				LastMetadataBlockFlag: true, // stale flag on non-final block
+				BlockType:             0,
+				BlockData:             []byte{1, 2, 3, 4},
+			},
+			{
+				BlockType: 4,
+				BlockData: []byte{5, 6},
+			},
+		},
+	}
+
+	encoded := encodeBox(t, dfla)
+	sr := bits.NewFixedSliceReader(encoded)
+	box, err := mp4.DecodeBoxSR(0, sr)
+	if err != nil {
+		t.Fatalf("DecodeBoxSR failed: %v", err)
+	}
+	decoded := box.(*mp4.DfLaBox)
+	if len(decoded.MetadataBlocks) != 2 {
+		t.Fatalf("got %d blocks, want 2", len(decoded.MetadataBlocks))
+	}
+	if decoded.MetadataBlocks[0].LastMetadataBlockFlag {
+		t.Error("first block should not have LastMetadataBlockFlag set")
+	}
+	if !decoded.MetadataBlocks[1].LastMetadataBlockFlag {
+		t.Error("last block should have LastMetadataBlockFlag set")
+	}
+	if decoded.MetadataBlocks[0].Length != 4 || decoded.MetadataBlocks[1].Length != 2 {
+		t.Errorf("got lengths %d, %d; want 4, 2", decoded.MetadataBlocks[0].Length, decoded.MetadataBlocks[1].Length)
+	}
+}
