@@ -25,7 +25,9 @@ var CustomChannelMapLocations = map[string]uint16{
 	"Lsd/Rsd": 1 << 6,  // Left/Right Surround Direct
 	"Lw/Rw":   1 << 5,  // Left/Right Wide
 	"Vhl/Vhr": 1 << 4,  // Top Front Left/Right
+	"Lvh/Rvh": 1 << 4,  // Top Front Left/Right (Table F.6.1 alias)
 	"Vhc":     1 << 3,  // Top Front Center
+	"Cvh":     1 << 3,  // Top Front Center (Table F.6.1 alias)
 	"Lts/Rts": 1 << 2,  // Left/Right Top Surround
 	"LFE2":    1 << 1,  // Low Frequency 2
 	"LFE":     1 << 0,  // Low Frequency

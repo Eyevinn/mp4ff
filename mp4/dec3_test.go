@@ -157,3 +157,38 @@ func TestDec3ReservedAndEmptyDoNotPanic(t *testing.T) {
 		t.Fatalf("empty Info() returned error: %v", err)
 	}
 }
+
+func TestDec3ChannelInfoHeightLocations(t *testing.T) {
+	// 5.1 base (acmod=7, lfeon=1 -> 0xf801) with 1 dependent substream signaling
+	// Lvh/Rvh (bit 6 -> 1<<4) and Cvh (bit 7 -> 1<<3) in chan_loc (0x0c0).
+	dec3Bytes, err := hex.DecodeString("0000000e646563330c00200f02c0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := mp4.DecodeBox(0, bytes.NewReader(dec3Bytes))
+	if err != nil {
+		t.Fatalf("DecodeBox error: %v", err)
+	}
+	dec3 := box.(*mp4.Dec3Box)
+	gotCh, gotMap := dec3.ChannelInfo()
+	if gotCh != 9 || gotMap != 0xf819 {
+		t.Errorf("ChannelInfo() = (%d, %04x), want (9, f819)", gotCh, gotMap)
+	}
+
+	// Every bit in EC3ChannelLocationBits must set a distinct non-zero bit in chanmap.
+	var seen uint16
+	for i := range mp4.EC3ChannelLocationBits {
+		b := &mp4.Dec3Box{
+			EC3Subs: []mp4.EC3Sub{{ACMod: 1, NumDepSub: 1, ChanLoc: 1 << i}},
+		}
+		_, cm := b.ChannelInfo()
+		bit := cm &^ mp4.CustomChannelMapLocations["C"]
+		if bit == 0 {
+			t.Errorf("chan_loc bit %d (%s) produced zero chanmap bit", i, mp4.EC3ChannelLocationBits[i])
+		}
+		if seen&bit != 0 {
+			t.Errorf("chan_loc bit %d (%s) collides with an earlier bit: %04x", i, mp4.EC3ChannelLocationBits[i], bit)
+		}
+		seen |= bit
+	}
+}
