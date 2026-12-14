@@ -13,9 +13,8 @@ import (
 // A decoded segment lists its top-level boxes before the first fragment in StartBoxes, in decoded order: the styp,
 // the sidx boxes, and boxes before or between them, such as a C2PA manifest box. Boxes after the last sidx, or after
 // the styp of a segment without sidx, belong to the first fragment, where the first sidx reference starts.
-// Encode writes StartBoxes as they are while their styp and sidx boxes are Styp and Sidxs, in that order.
-// Otherwise, such as for a segment built in code or after Styp or Sidxs have been changed, it writes Styp, the other
-// StartBoxes and then Sidxs.
+// Encode keeps StartBoxes in order while their sidx boxes match Sidxs. It replaces or removes the styp in place,
+// or writes a newly added Styp first. With changed Sidxs it writes Styp, the other StartBoxes and then Sidxs.
 type MediaSegment struct {
 	Styp        *StypBox
 	Sidx        *SidxBox   // The first sidx box in a segment
@@ -74,58 +73,51 @@ func (s *MediaSegment) LastFragment() *Fragment {
 	return s.Fragments[len(s.Fragments)-1]
 }
 
-// startBoxesAsDecoded reports whether the styp and sidx boxes in StartBoxes are Styp and Sidxs, in that order, so
-// that StartBoxes can be written as it is.
-func (s *MediaSegment) startBoxesAsDecoded() bool {
-	if len(s.StartBoxes) == 0 {
-		return false
-	}
-	stypFound, nrSidx := false, 0
+// forEachStartBox calls fn for each box before the fragments, in the order that Encode writes them.
+func (s *MediaSegment) forEachStartBox(fn func(b Box) error) error {
+	hasStyp, keepOrder := false, true
+	nrSidx := 0
 	for _, b := range s.StartBoxes {
 		switch box := b.(type) {
 		case *StypBox:
-			if stypFound || box != s.Styp {
-				return false
+			if hasStyp {
+				keepOrder = false
 			}
-			stypFound = true
+			hasStyp = true
 		case *SidxBox:
-			if nrSidx == len(s.Sidxs) || box != s.Sidxs[nrSidx] {
-				return false
+			if nrSidx >= len(s.Sidxs) || box != s.Sidxs[nrSidx] {
+				keepOrder = false
 			}
 			nrSidx++
 		}
 	}
-	return stypFound == (s.Styp != nil) && nrSidx == len(s.Sidxs)
-}
-
-// forEachStartBox calls fn for each box before the fragments, in the order that Encode writes them, and stops at the
-// first error.
-func (s *MediaSegment) forEachStartBox(fn func(b Box) error) error {
-	if s.startBoxesAsDecoded() {
-		for _, b := range s.StartBoxes {
-			if err := fn(b); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	if s.Styp != nil {
+	keepOrder = keepOrder && nrSidx == len(s.Sidxs)
+	if s.Styp != nil && (!hasStyp || !keepOrder) {
 		if err := fn(s.Styp); err != nil {
 			return err
 		}
 	}
 	for _, b := range s.StartBoxes {
 		switch b.(type) {
-		case *StypBox, *SidxBox:
-			continue
+		case *StypBox:
+			if !keepOrder || s.Styp == nil {
+				continue
+			}
+			b = s.Styp
+		case *SidxBox:
+			if !keepOrder {
+				continue
+			}
 		}
 		if err := fn(b); err != nil {
 			return err
 		}
 	}
-	for _, sidx := range s.Sidxs {
-		if err := fn(sidx); err != nil {
-			return err
+	if !keepOrder {
+		for _, sidx := range s.Sidxs {
+			if err := fn(sidx); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

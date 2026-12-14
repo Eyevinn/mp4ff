@@ -1119,6 +1119,8 @@ func TestEncodeChangedSidx(t *testing.T) {
 		{ReferencedSize: 1000, SubSegmentDuration: 1024, StartsWithSAP: 1, SAPType: 1}}}
 	styp, newStyp := mp4.CreateStyp(), mp4.NewStyp("msdh", 0, []string{"msdh", "msix"})
 	uuid, frag := testUUID(), preMoofFragment(t, 1)
+	first := *sidx
+	first.FirstOffset = uuid.Size() + sidx.Size()
 	cases := []struct {
 		desc   string
 		items  []mp4.BoxStructure
@@ -1135,9 +1137,15 @@ func TestEncodeChangedSidx(t *testing.T) {
 		},
 		{
 			desc:   "styp replaced",
-			items:  []mp4.BoxStructure{styp, sidx, uuid, sidx, frag},
+			items:  []mp4.BoxStructure{styp, &first, uuid, sidx, frag},
 			change: func(f *mp4.File) { f.Segments[0].Styp = newStyp },
-			want:   []mp4.BoxStructure{newStyp, uuid, sidx, sidx, frag},
+			want:   []mp4.BoxStructure{newStyp, &first, uuid, sidx, frag},
+		},
+		{
+			desc:   "styp removed",
+			items:  []mp4.BoxStructure{styp, &first, uuid, sidx, frag},
+			change: func(f *mp4.File) { f.Segments[0].Styp = nil },
+			want:   []mp4.BoxStructure{&first, uuid, sidx, frag},
 		},
 		{
 			desc:   "file-level sidx removed",
@@ -1154,13 +1162,73 @@ func TestEncodeChangedSidx(t *testing.T) {
 			}
 			c.change(f)
 			want := encodeAll(t, c.want...)
-			if got := encodeAll(t, f); !bytes.Equal(got, want) {
-				t.Errorf("Encode gave %d bytes that differ from the %d bytes wanted", len(got), len(want))
+			sw := bits.NewFixedSliceWriter(len(want))
+			if err := f.EncodeSW(sw); err != nil {
+				t.Fatal(err)
+			}
+			for _, got := range [][]byte{encodeAll(t, f), sw.Bytes()} {
+				if !bytes.Equal(got, want) {
+					t.Fatalf("encoded %d bytes differ from the %d bytes wanted", len(got), len(want))
+				}
+				if c.desc == "styp replaced" || c.desc == "styp removed" {
+					start := uint64(0)
+					if f.Segments[0].Styp != nil {
+						start = f.Segments[0].Styp.Size()
+					}
+					index, err := mp4.DecodeBox(start, bytes.NewReader(got[start:]))
+					if err != nil {
+						t.Fatal(err)
+					}
+					target := index.(*mp4.SidxBox).AnchorPoint
+					if wantPos := uint64(len(want)) - frag.Size(); target != wantPos || string(got[target+4:target+8]) != "moof" {
+						t.Errorf("sidx target %d, want moof at %d", target, wantPos)
+					}
+				}
 			}
 			if size := f.Segments[0].Size(); f.Init == nil && size != uint64(len(want)) {
 				t.Errorf("segment size %d, want %d", size, len(want))
 			}
 		})
+	}
+}
+
+func TestUpdateSidxFirstOffset(t *testing.T) {
+	init := mp4.CreateEmptyInit()
+	init.AddEmptyTrack(1000, "video", "und")
+	pad, styp, frag := mp4.NewFreeBox([]byte("abcd")), mp4.CreateStyp(), preMoofFragment(t, 1)
+	idx := &mp4.SidxBox{ReferenceID: 1, Timescale: 1000, FirstOffset: pad.Size(),
+		SidxRefs: []mp4.SidxRef{{ReferencedSize: uint32(styp.Size() + frag.Size()), SubSegmentDuration: 1024}}}
+	for _, mode := range []mp4.EncFragFileMode{mp4.EncModeSegment, mp4.EncModeBoxTree} {
+		for _, existing := range []bool{false, true} {
+			boxes := []mp4.BoxStructure{init.Ftyp, init.Moov}
+			if existing {
+				boxes = append(boxes, idx)
+			}
+			data := encodeAll(t, append(boxes, pad, styp, frag)...)
+			f, err := mp4.DecodeFile(bytes.NewReader(data), mp4.WithEncodeMode(mode))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.UpdateSidx(true, false); err != nil {
+				t.Fatal(err)
+			}
+			out := encodeAll(t, f)
+			sw := bits.NewFixedSliceWriter(len(out))
+			if err := f.EncodeSW(sw); err != nil {
+				t.Fatal(err)
+			}
+			for _, encoded := range [][]byte{out, sw.Bytes()} {
+				g, err := mp4.DecodeFile(bytes.NewReader(encoded))
+				if err != nil {
+					t.Fatal(err)
+				}
+				target := g.Sidx.AnchorPoint
+				want := uint64(len(encoded)) - styp.Size() - frag.Size()
+				if target != want || string(encoded[target+4:target+8]) != "styp" {
+					t.Errorf("mode %d, existing %t: sidx target %d, want styp at %d", mode, existing, target, want)
+				}
+			}
+		}
 	}
 }
 
