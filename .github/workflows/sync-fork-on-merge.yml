@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   sync-fork:
-    if: github.event.pull_request.merged == true
+    if: github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository
     uses: ./.github/workflows/sync-fork.yml
     with:
       environment: prod
