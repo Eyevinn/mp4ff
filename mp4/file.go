@@ -985,6 +985,8 @@ func (f *File) CopySampleData(w io.Writer, rs io.ReadSeeker, trak *TrakBox,
 // 2^31-1 bytes or a duration of more than 2^32-1, which a sidx box cannot hold. It does
 // the same if nonZeroEPT is set and the earliest presentation time is negative.
 //
+// An existing sidx stays in place. Its FirstOffset counts the bytes between the end of the
+// box and the start of the first media segment.
 // A file without sidx box gets one before its first media segment if addIfNotExists is set,
 // and is not changed otherwise. The earliest presentation time is that of the samples of the
 // first segment if nonZeroEPT is set, and 0 otherwise.

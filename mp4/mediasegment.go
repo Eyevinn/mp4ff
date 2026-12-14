@@ -73,7 +73,7 @@ func (s *MediaSegment) LastFragment() *Fragment {
 	return s.Fragments[len(s.Fragments)-1]
 }
 
-// forEachStartBox calls fn for each box before the fragments, in the order that Encode writes them.
+// forEachStartBox calls fn for each box before the fragments in encoding order and stops at the first error.
 func (s *MediaSegment) forEachStartBox(fn func(b Box) error) error {
 	hasStyp, keepOrder := false, true
 	nrSidx := 0

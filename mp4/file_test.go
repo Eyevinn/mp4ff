@@ -1110,8 +1110,7 @@ func TestDecodeKeepsBoxOrder(t *testing.T) {
 	}
 }
 
-// TestEncodeChangedSidx checks that Encode writes a changed Styp, Sidxs or File.Sidxs instead of the decoded boxes,
-// with the other StartBoxes and PreSegmentBoxes after the styp and before the sidx boxes.
+// TestEncodeChangedSidx checks the encoded box order after changes to Styp, Sidxs or File.Sidxs.
 func TestEncodeChangedSidx(t *testing.T) {
 	init := mp4.CreateEmptyInit()
 	init.AddEmptyTrack(1000, "video", "und")
@@ -1122,10 +1121,11 @@ func TestEncodeChangedSidx(t *testing.T) {
 	first := *sidx
 	first.FirstOffset = uuid.Size() + sidx.Size()
 	cases := []struct {
-		desc   string
-		items  []mp4.BoxStructure
-		change func(f *mp4.File)
-		want   []mp4.BoxStructure
+		desc        string
+		items       []mp4.BoxStructure
+		change      func(f *mp4.File)
+		want        []mp4.BoxStructure
+		checkTarget bool
 	}{
 		{
 			desc:  "segment sidx removed",
@@ -1136,16 +1136,18 @@ func TestEncodeChangedSidx(t *testing.T) {
 			want: []mp4.BoxStructure{styp, uuid, frag},
 		},
 		{
-			desc:   "styp replaced",
-			items:  []mp4.BoxStructure{styp, &first, uuid, sidx, frag},
-			change: func(f *mp4.File) { f.Segments[0].Styp = newStyp },
-			want:   []mp4.BoxStructure{newStyp, &first, uuid, sidx, frag},
+			desc:        "styp replaced",
+			items:       []mp4.BoxStructure{styp, &first, uuid, sidx, frag},
+			change:      func(f *mp4.File) { f.Segments[0].Styp = newStyp },
+			want:        []mp4.BoxStructure{newStyp, &first, uuid, sidx, frag},
+			checkTarget: true,
 		},
 		{
-			desc:   "styp removed",
-			items:  []mp4.BoxStructure{styp, &first, uuid, sidx, frag},
-			change: func(f *mp4.File) { f.Segments[0].Styp = nil },
-			want:   []mp4.BoxStructure{&first, uuid, sidx, frag},
+			desc:        "styp removed",
+			items:       []mp4.BoxStructure{styp, &first, uuid, sidx, frag},
+			change:      func(f *mp4.File) { f.Segments[0].Styp = nil },
+			want:        []mp4.BoxStructure{&first, uuid, sidx, frag},
+			checkTarget: true,
 		},
 		{
 			desc:   "file-level sidx removed",
@@ -1170,7 +1172,7 @@ func TestEncodeChangedSidx(t *testing.T) {
 				if !bytes.Equal(got, want) {
 					t.Fatalf("encoded %d bytes differ from the %d bytes wanted", len(got), len(want))
 				}
-				if c.desc == "styp replaced" || c.desc == "styp removed" {
+				if c.checkTarget {
 					start := uint64(0)
 					if f.Segments[0].Styp != nil {
 						start = f.Segments[0].Styp.Size()
@@ -1196,7 +1198,7 @@ func TestUpdateSidxFirstOffset(t *testing.T) {
 	init := mp4.CreateEmptyInit()
 	init.AddEmptyTrack(1000, "video", "und")
 	pad, styp, frag := mp4.NewFreeBox([]byte("abcd")), mp4.CreateStyp(), preMoofFragment(t, 1)
-	idx := &mp4.SidxBox{ReferenceID: 1, Timescale: 1000, FirstOffset: pad.Size(),
+	idx := &mp4.SidxBox{ReferenceID: 1, Timescale: 1000, FirstOffset: 0,
 		SidxRefs: []mp4.SidxRef{{ReferencedSize: uint32(styp.Size() + frag.Size()), SubSegmentDuration: 1024}}}
 	for _, mode := range []mp4.EncFragFileMode{mp4.EncModeSegment, mp4.EncModeBoxTree} {
 		for _, existing := range []bool{false, true} {
@@ -1211,6 +1213,9 @@ func TestUpdateSidxFirstOffset(t *testing.T) {
 			}
 			if err := f.UpdateSidx(true, false); err != nil {
 				t.Fatal(err)
+			}
+			if existing && f.Sidx.FirstOffset != pad.Size() {
+				t.Fatalf("mode %d: FirstOffset = %d, want %d", mode, f.Sidx.FirstOffset, pad.Size())
 			}
 			out := encodeAll(t, f)
 			sw := bits.NewFixedSliceWriter(len(out))
