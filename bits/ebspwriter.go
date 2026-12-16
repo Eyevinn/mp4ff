@@ -58,7 +58,7 @@ func (w *EBSPWriter) Write(bits uint, n int) {
 		}
 		w.n -= 8
 	}
-	w.v &= uint64(Mask(8))
+	w.v &= uint64(Mask(w.n))
 }
 
 // WriteExpGolomb - write an exponential Golomb code

@@ -225,7 +225,7 @@ func (sw *FixedSliceWriter) WriteBits(bits uint, n int) {
 		sw.WriteUint8(b)
 		sw.n -= 8
 	}
-	sw.v &= uint64(Mask(8))
+	sw.v &= uint64(Mask(sw.n))
 }
 
 // WriteExpGolomb writes an unsigned exponential Golomb code ue(v).
@@ -270,5 +270,7 @@ func (sw *FixedSliceWriter) FlushBits() {
 	if sw.n != 0 {
 		b := byte((sw.v << (8 - uint(sw.n))) & uint64(Mask(8)))
 		sw.WriteUint8(b)
+		sw.n = 0
+		sw.v = 0
 	}
 }

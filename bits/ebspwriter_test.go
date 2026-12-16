@@ -135,6 +135,22 @@ func TestEBSPWriter(t *testing.T) {
 
 		}
 	})
+
+	t.Run("bits in buffer clears flushed bits", func(t *testing.T) {
+		var b bytes.Buffer
+		w := bits.NewEBSPWriter(&b)
+		w.Write(0xff, 8)
+		gotBits, gotN := w.BitsInBuffer()
+		if gotBits != 0 || gotN != 0 {
+			t.Errorf("after full byte got (%#x, %d), want (0x0, 0)", gotBits, gotN)
+		}
+		w.Write(0x1f, 5)
+		w.Write(0x15, 5)
+		gotBits, gotN = w.BitsInBuffer()
+		if gotBits != 0x01 || gotN != 2 {
+			t.Errorf("after 10 bits got (%#x, %d), want (0x1, 2)", gotBits, gotN)
+		}
+	})
 }
 
 func getBitsWritten(w *bits.EBSPWriter, b *bytes.Buffer) string {
