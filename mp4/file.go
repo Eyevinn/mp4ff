@@ -985,6 +985,8 @@ func (f *File) CopySampleData(w io.Writer, rs io.ReadSeeker, trak *TrakBox,
 // 2^31-1 bytes or a duration of more than 2^32-1, which a sidx box cannot hold. It does
 // the same if nonZeroEPT is set and the earliest presentation time is negative.
 //
+// An existing sidx stays in place. Its FirstOffset counts the bytes between the end of the
+// box and the start of the first media segment.
 // A file without sidx box gets one before its first media segment if addIfNotExists is set,
 // and is not changed otherwise. The earliest presentation time is that of the samples of the
 // first segment if nonZeroEPT is set, and 0 otherwise.
@@ -1024,7 +1026,14 @@ func (f *File) UpdateSidx(addIfNotExists, nonZeroEPT bool) error {
 	} else {
 		sidx = &SidxBox{}
 	}
-	if err := fillSidx(sidx, layout, nonZeroEPT); err != nil {
+	var firstOffset uint64 // A new sidx is inserted immediately before the first segment.
+	if exists {
+		firstOffset, err = f.firstSegmentOffset(sidx)
+		if err != nil {
+			return err
+		}
+	}
+	if err := fillSidx(sidx, layout, nonZeroEPT, firstOffset); err != nil {
 		return err
 	}
 	if !exists {
@@ -1034,6 +1043,42 @@ func (f *File) UpdateSidx(addIfNotExists, nonZeroEPT bool) error {
 		}
 	}
 	return nil
+}
+
+// firstSegmentOffset counts the encoded bytes after sidx up to the first media segment.
+func (f *File) firstSegmentOffset(sidx *SidxBox) (uint64, error) {
+	var offset uint64
+	found := false
+	count := func(b Box) error {
+		if found {
+			offset += b.Size()
+		} else if b == sidx {
+			found = true
+		}
+		return nil
+	}
+	switch f.FragEncMode {
+	case EncModeSegment:
+		_ = f.forEachPreSegmentBox(count)
+	case EncModeBoxTree:
+		first, err := f.Segments[0].FirstBox()
+		if err != nil {
+			return 0, err
+		}
+		for _, b := range f.Children {
+			if b == first && found {
+				return offset, nil
+			}
+			_ = count(b)
+		}
+		return 0, fmt.Errorf("could not find sidx followed by first segment in file children")
+	default:
+		return 0, fmt.Errorf("unknown FragEncMode=%d", f.FragEncMode)
+	}
+	if !found {
+		return 0, fmt.Errorf("could not find file sidx before first segment")
+	}
+	return offset, nil
 }
 
 func findReferenceTrak(initSeg *InitSegment) (*TrakBox, error) {
@@ -1060,7 +1105,7 @@ const maxSidxReferencedSize = 1<<31 - 1
 // error, and leaves the box as it is, if the size or the duration of a segment does not
 // fit a reference of a sidx box, or if the earliest presentation time is asked for and
 // is negative.
-func fillSidx(sidx *SidxBox, layout *SegmentLayout, nonZeroEPT bool) error {
+func fillSidx(sidx *SidxBox, layout *SegmentLayout, nonZeroEPT bool, firstOffset uint64) error {
 	refs := make([]SidxRef, 0, len(layout.Segments))
 	for i, seg := range layout.Segments {
 		if seg.Size > maxSidxReferencedSize {
@@ -1090,7 +1135,7 @@ func fillSidx(sidx *SidxBox, layout *SegmentLayout, nonZeroEPT bool) error {
 	sidx.Timescale = layout.Timescale
 	sidx.ReferenceID = layout.TrackID
 	sidx.EarliestPresentationTime = ept
-	sidx.FirstOffset = 0
+	sidx.FirstOffset = firstOffset
 	sidx.SidxRefs = refs
 	return nil
 }
