@@ -43,7 +43,7 @@ func (w *Writer) Write(bits uint, n int) {
 		}
 		w.n -= 8
 	}
-	w.v &= uint64(Mask(8))
+	w.v &= uint64(Mask(w.n))
 }
 
 // Flush writes remaining bits to the underlying io.Writer by adding zeros to the right.
@@ -57,6 +57,8 @@ func (w *Writer) Flush() {
 			w.err = err
 			return
 		}
+		w.n = 0
+		w.v = 0
 	}
 }
 

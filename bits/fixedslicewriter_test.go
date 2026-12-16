@@ -114,6 +114,28 @@ func TestFixedSliceWriter(t *testing.T) {
 			t.Errorf("unexpected length %d after 4 bytes", sw.Len())
 		}
 	})
+	t.Run("flush bits resets buffer", func(t *testing.T) {
+		sw := bits.NewFixedSliceWriter(4)
+		sw.WriteBits(0x0a, 4)
+		sw.FlushBits()
+		sw.FlushBits()
+		if err := sw.AccError(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		want := []byte{0xa0}
+		if !bytes.Equal(sw.Bytes(), want) {
+			t.Errorf("after double FlushBits got %x, want %x", sw.Bytes(), want)
+		}
+		sw.WriteBits(0x05, 4)
+		sw.FlushBits()
+		if err := sw.AccError(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		want = []byte{0xa0, 0x50}
+		if !bytes.Equal(sw.Bytes(), want) {
+			t.Errorf("after WriteBits and FlushBits got %x, want %x", sw.Bytes(), want)
+		}
+	})
 }
 
 func TestFixedSliceWriterExpGolomb(t *testing.T) {

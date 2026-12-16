@@ -49,6 +49,30 @@ func TestWriter(t *testing.T) {
 	}
 }
 
+func TestWriterFlushResetsBuffer(t *testing.T) {
+	var buf bytes.Buffer
+	w := bits.NewWriter(&buf)
+	w.Write(0x0a, 4)
+	w.Flush()
+	w.Flush()
+	if err := w.AccError(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []byte{0xa0}
+	if !bytes.Equal(buf.Bytes(), want) {
+		t.Errorf("after double Flush got %x, want %x", buf.Bytes(), want)
+	}
+	w.Write(0x05, 4)
+	w.Flush()
+	if err := w.AccError(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want = []byte{0xa0, 0x50}
+	if !bytes.Equal(buf.Bytes(), want) {
+		t.Errorf("after Write and Flush got %x, want %x", buf.Bytes(), want)
+	}
+}
+
 func TestMask(t *testing.T) {
 	cases := []struct {
 		want  string
