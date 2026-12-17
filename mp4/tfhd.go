@@ -89,7 +89,7 @@ func (t *TfhdBox) decodeSRInto(hdr BoxHeader, startPos uint64, sr bits.SliceRead
 	if t.HasDefaultSampleFlags() {
 		t.DefaultSampleFlags = sr.ReadUint32()
 	}
-	return sr.AccError()
+	return nil
 }
 
 // CreateTfhd - Create a new TfdtBox with baseMediaDecodeTime
