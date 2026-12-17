@@ -353,10 +353,9 @@ type rawHeader struct {
 
 // readRawHeaderSR reads a box header with the checks of decodeHeaderSR, but leaves the type as bytes, so that a box
 // to decode into can be matched without looking the type up.
-func readRawHeaderSR(sr bits.SliceReader) (rawHeader, error) {
-	if sr.NrRemainingBytes() < boxHeaderSize {
-		return rawHeader{}, fmt.Errorf("not enough bytes to read box header, need %d, have %d", boxHeaderSize,
-			sr.NrRemainingBytes())
+func readRawHeaderSR(sr bits.SliceReader, left int) (rawHeader, error) {
+	if left < boxHeaderSize {
+		return rawHeader{}, fmt.Errorf("not enough bytes to read box header, need %d, have %d", boxHeaderSize, left)
 	}
 	h := rawHeader{size: uint64(sr.ReadUint32()), typ: sr.ReadBytes(4), hdrLen: boxHeaderSize}
 	switch h.size {

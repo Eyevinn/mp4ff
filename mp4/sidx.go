@@ -135,7 +135,7 @@ func (b *SidxBox) decodeSRInto(hdr BoxHeader, startPos uint64, sr bits.SliceRead
 		refs = append(refs, ref)
 	}
 	b.SidxRefs = refs
-	return sr.AccError()
+	return nil
 }
 
 // CreateSidx - Create a new TfdtBox with baseMediaDecodeTime

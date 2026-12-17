@@ -59,7 +59,7 @@ func (d *FragmentDecoder) DecodeSR(sr bits.SliceReader, startPos uint64) (*Fragm
 		if left < boxHeaderSize {
 			return nil, io.ErrUnexpectedEOF
 		}
-		rh, err := readRawHeaderSR(sr)
+		rh, err := readRawHeaderSR(sr, left)
 		if err != nil {
 			if sr.AccError() != nil { // the 64-bit size of an mdat is cut off
 				return nil, io.ErrUnexpectedEOF
@@ -78,7 +78,7 @@ func (d *FragmentDecoder) DecodeSR(sr bits.SliceReader, startPos uint64) (*Fragm
 			if used&(1<<i) != 0 {
 				continue
 			}
-			if reused, err = decodeIntoIfType(c, rh, pos, sr); reused || err != nil {
+			if reused, err = decodeIntoIfType(c, &rh, pos, sr, left); reused || err != nil {
 				used |= 1 << i
 				box = c
 				next = append(next, c)
@@ -145,15 +145,32 @@ func (d *FragmentDecoder) Boxes() []Box {
 }
 
 // decodeBodySRInto decodes the body of a box with header hdr from sr into b, as decodeBoxBodySR decodes a new box.
-func decodeBodySRInto(startPos uint64, hdr BoxHeader, sr bits.SliceReader, b boxDecoderInto) (Box, error) {
-	maxSize := uint64(sr.NrRemainingBytes()) + uint64(hdr.Hdrlen)
+// rem is the number of bytes left in sr just after the header.
+func decodeBodySRInto(startPos uint64, hdr BoxHeader, sr bits.SliceReader, b boxDecoderInto, rem int) error {
+	maxSize := uint64(rem) + uint64(hdr.Hdrlen)
 	if hdr.Size > maxSize && hdr.Name != "mdat" {
-		return nil, fmt.Errorf("decode box %q, size %d too big (max %d)", hdr.Name, hdr.Size, maxSize)
+		return fmt.Errorf("decode box %q, size %d too big (max %d)", hdr.Name, hdr.Size, maxSize)
 	}
-	if err := b.decodeSRInto(hdr, startPos, sr); err != nil {
-		return nil, fmt.Errorf("decode %s pos %d: %w", hdr.Name, startPos, err)
+	err := b.decodeSRInto(hdr, startPos, sr)
+	// The next box starts where this decoder stopped, so it must read exactly the payload.
+	// mdat is exempt, as in decodeBoxBodySR.
+	if err == nil && hdr.Name != "mdat" {
+		var read int
+		if fsr, ok := sr.(*bits.FixedSliceReader); ok {
+			err = fsr.AccError()
+			read = rem - fsr.NrRemainingBytes()
+		} else {
+			err = sr.AccError()
+			read = rem - sr.NrRemainingBytes()
+		}
+		if err == nil && read != hdr.payloadLen() {
+			err = fmt.Errorf("decoded %d bytes of a %d-byte payload", read, hdr.payloadLen())
+		}
 	}
-	return b, nil
+	if err != nil {
+		return fmt.Errorf("decode %s pos %d: %w", hdr.Name, startPos, err)
+	}
+	return nil
 }
 
 // parseSenc parses senc boxes as DecodeFileSR does.
@@ -182,8 +199,8 @@ func (d *FragmentDecoder) parseSenc(moof *MoofBox) error {
 }
 
 // boxDecoderInto is a box that can be decoded into, reusing its storage. Its decodeSRInto must decode as the decoder
-// of its type in decodersSR does. Those decoders build a new box directly rather than through decodeSRInto, since
-// that is measurably slower for DecodeFileSR.
+// of its type in decodersSR does, except that decodeBodySRInto checks the accumulated reader error.
+// Building a new box through decodeSRInto is measurably slower for DecodeFileSR.
 type boxDecoderInto interface {
 	Box
 	decodeSRInto(hdr BoxHeader, startPos uint64, sr bits.SliceReader) error
@@ -194,12 +211,13 @@ type boxDecoderInto interface {
 // header for a box decoded into, which the caller checks against the bytes read, and Size for a new box, as
 // DecodeContainerChildrenSR does.
 func decodeBoxSRInto(startPos uint64, sr bits.SliceReader, prev Box) (Box, uint64, error) {
-	rh, err := readRawHeaderSR(sr)
+	left := sr.NrRemainingBytes()
+	rh, err := readRawHeaderSR(sr, left)
 	if err != nil {
 		return nil, 0, err
 	}
 	if prev != nil {
-		reused, err := decodeIntoIfType(prev, rh, startPos, sr)
+		reused, err := decodeIntoIfType(prev, &rh, startPos, sr, left)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -216,8 +234,9 @@ func decodeBoxSRInto(startPos uint64, sr bits.SliceReader, prev Box) (Box, uint6
 }
 
 // decodeIntoIfType decodes the box with header h into b if b is of that type and can be decoded into, and reports
-// whether it did. The type switch on concrete types avoids an interface conversion for every box.
-func decodeIntoIfType(b Box, h rawHeader, startPos uint64, sr bits.SliceReader) (bool, error) {
+// whether it did. left counts the bytes remaining before reading h.
+// The type switch on concrete types avoids an interface conversion for every box.
+func decodeIntoIfType(b Box, h *rawHeader, startPos uint64, sr bits.SliceReader, left int) (bool, error) {
 	var r boxDecoderInto
 	var name string
 	switch c := b.(type) {
@@ -245,7 +264,7 @@ func decodeIntoIfType(b Box, h rawHeader, startPos uint64, sr bits.SliceReader) 
 	if string(h.typ) != name {
 		return false, nil
 	}
-	_, err := decodeBodySRInto(startPos, BoxHeader{name, h.size, h.hdrLen}, sr, r)
+	err := decodeBodySRInto(startPos, BoxHeader{name, h.size, h.hdrLen}, sr, r, left-h.hdrLen)
 	return true, err
 }
 

@@ -2,11 +2,13 @@ package mp4_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"runtime"
+	"strings"
 	"testing"
 	"testing/iotest"
 
@@ -150,6 +152,87 @@ func TestFragmentDecoderTruncated(t *testing.T) {
 	}
 	if _, err := d.DecodeSR(sr, uint64(sr.GetPos())); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Errorf("box after the last mdat: got error %v, want io.ErrUnexpectedEOF", err)
+	}
+}
+
+type wrappedSliceReader struct {
+	*bits.FixedSliceReader
+}
+
+// A reused box must consume exactly its payload, as on the first fragment.
+func TestFragmentDecoderReusedPayloadSize(t *testing.T) {
+	sidx := encodedBox(t, &mp4.SidxBox{Timescale: 1000, SidxRefs: []mp4.SidxRef{{ReferencedSize: 100}}})
+	short := bytes.Clone(sidx)
+	binary.BigEndian.PutUint32(short, uint32(len(short)-12)) // leave the reference outside the declared size
+	long := withHeaderCovering(sidx, rawBox("free"))
+	longMfhd := withHeaderCovering(encodedBox(t, mp4.CreateMfhd(3)), rawBox("free"))
+	frag := func(seq uint32) []byte {
+		moof := rawBox("moof", encodedBox(t, mp4.CreateMfhd(seq)))
+		return bytes.Join([][]byte{sidx, moof, rawBox("mdat", u32(seq))}, nil)
+	}
+	first, second := frag(1), frag(2)
+	for _, wrap := range []bool{false, true} {
+		reader := func(data []byte) bits.SliceReader {
+			sr := bits.NewFixedSliceReader(data)
+			if wrap {
+				return wrappedSliceReader{sr}
+			}
+			return sr
+		}
+		for name, bad := range map[string][]byte{
+			"short sidx":  append(short, second[len(sidx):]...),
+			"long sidx":   append(long, second[len(sidx):]...),
+			"nested mfhd": rawBox("moof", longMfhd),
+		} {
+			t.Run(fmt.Sprintf("%s/wrap=%t", name, wrap), func(t *testing.T) {
+				stream := bytes.Join([][]byte{first, second, bad}, nil)
+				_, want := mp4.DecodeFileSR(bits.NewFixedSliceReader(stream))
+				if want == nil || !strings.Contains(want.Error(), "payload") {
+					t.Fatalf("expected payload error from DecodeFileSR, got %v", want)
+				}
+				var d mp4.FragmentDecoder
+				sr := reader(stream)
+				for seq := uint32(1); seq <= 2; seq++ {
+					pos := uint64(sr.GetPos())
+					f, err := d.DecodeSR(sr, pos)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if f.Moof.Mfhd.SequenceNumber != seq || f.Moof.StartPos != pos+uint64(len(sidx)) {
+						t.Fatalf("unexpected moof at %d with sequence %d", f.Moof.StartPos, f.Moof.Mfhd.SequenceNumber)
+					}
+				}
+				if _, err := d.DecodeSR(sr, uint64(sr.GetPos())); err == nil || err.Error() != want.Error() {
+					t.Errorf("got %v, want %v", err, want)
+				}
+				f, err := d.DecodeSR(reader(first), 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if f.Moof.Mfhd.SequenceNumber != 1 {
+					t.Errorf("recovery sequence number = %d, want 1", f.Moof.Mfhd.SequenceNumber)
+				}
+			})
+		}
+	}
+}
+
+// A reused mfhd whose sequence number is missing must return the reader error.
+func TestFragmentDecoderReusedReaderError(t *testing.T) {
+	mfhd := encodedBox(t, mp4.CreateMfhd(1))
+	moof := rawBox("moof", mfhd)
+	data := bytes.Join([][]byte{moof, rawBox("mdat"), rawBox("moof", rawBox("mfhd", u32(0)))}, nil)
+	for _, sr := range []bits.SliceReader{
+		bits.NewFixedSliceReader(data),
+		wrappedSliceReader{bits.NewFixedSliceReader(data)},
+	} {
+		var d mp4.FragmentDecoder
+		if _, err := d.DecodeSR(sr, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.DecodeSR(sr, uint64(sr.GetPos())); !errors.Is(err, bits.ErrSliceRead) {
+			t.Errorf("%T: got %v, want %v", sr, err, bits.ErrSliceRead)
+		}
 	}
 }
 

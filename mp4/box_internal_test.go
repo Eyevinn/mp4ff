@@ -7,6 +7,8 @@ import (
 	"maps"
 	"slices"
 	"testing"
+
+	"github.com/Eyevinn/mp4ff/bits"
 )
 
 // countingReader counts the bytes read from r.
@@ -44,5 +46,19 @@ func TestDecodeBoxReadsOnlyItsBox(t *testing.T) {
 				t.Errorf("%s with %d-byte payload: read %d bytes of a %d-byte box", boxType, payloadLen, cr.n, boxLen)
 			}
 		}
+	}
+}
+
+// As in DecodeBoxBodySR, an mdat can extend beyond the available bytes.
+// FragmentDecoder checks for truncation separately before decoding the body.
+func TestDecodeBodySRIntoShortMdat(t *testing.T) {
+	sr := bits.NewFixedSliceReader([]byte{1})
+	hdr := BoxHeader{"mdat", 10, 8}
+	m := &MdatBox{Data: []byte{2}}
+	if err := decodeBodySRInto(0, hdr, sr, m, sr.NrRemainingBytes()); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Data) != 0 || sr.AccError() != bits.ErrSliceRead {
+		t.Errorf("got data %x and reader error %v", m.Data, sr.AccError())
 	}
 }

@@ -174,7 +174,7 @@ func (t *TrunBox) decodeSRInto(hdr BoxHeader, startPos uint64, sr bits.SliceRead
 		}
 		t.Samples = append(t.Samples, Sample{flags, dur, size, cto})
 	}
-	return sr.AccError()
+	return nil
 }
 
 // CreateTrun - create a TrunBox for filling up with samples.

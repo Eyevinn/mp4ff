@@ -50,7 +50,7 @@ func DecodeMfhdSR(hdr BoxHeader, startPos uint64, sr bits.SliceReader) (Box, err
 func (m *MfhdBox) decodeSRInto(hdr BoxHeader, startPos uint64, sr bits.SliceReader) error {
 	versionAndFlags := sr.ReadUint32()
 	*m = MfhdBox{Version: byte(versionAndFlags >> 24), Flags: versionAndFlags & flagsMask, SequenceNumber: sr.ReadUint32()}
-	return sr.AccError()
+	return nil
 }
 
 // CreateMfhd - create an MfhdBox

@@ -71,10 +71,7 @@ func (m *MoofBox) decodeSRInto(hdr BoxHeader, startPos uint64, sr bits.SliceRead
 	if err != nil {
 		return err
 	}
-	if err := m.setChildren(children, startPos); err != nil {
-		return err
-	}
-	return sr.AccError()
+	return m.setChildren(children, startPos)
 }
 
 // setChildren makes children, in the storage of which it keeps them, the children of m, reusing the storage of

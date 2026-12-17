@@ -68,7 +68,7 @@ func (b *TfdtBox) decodeSRInto(hdr BoxHeader, startPos uint64, sr bits.SliceRead
 	} else {
 		b.baseMediaDecodeTime = sr.ReadUint64()
 	}
-	return sr.AccError()
+	return nil
 }
 
 // CreateTfdt - Create a new TfdtBox with baseMediaDecodeTime
