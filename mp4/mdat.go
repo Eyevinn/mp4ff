@@ -384,6 +384,13 @@ func (m *MdatBox) cursorAt(off uint64) payloadCursor {
 // The next range starts consumed bytes after the start of the rest that next returned last.
 func (c *payloadCursor) next(consumed, size uint64) ([]byte, error) {
 	off := c.off + consumed
+	if m := c.mdat; len(m.DataParts) == 0 {
+		if off > uint64(len(m.Data)) || size > uint64(len(m.Data))-off {
+			return nil, m.outsideDataErr(off, off+size)
+		}
+		c.off = off
+		return m.Data[off:], nil
+	}
 	rest, err := c.restAt(off, size)
 	if err != nil {
 		return nil, err
