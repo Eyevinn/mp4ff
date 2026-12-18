@@ -272,6 +272,15 @@ func (f *Fragment) AppendFullSamples(dst []FullSample, trex *TrexBox) ([]FullSam
 		baseTime = traf.Tfdt.BaseMediaDecodeTime()
 	}
 	walk := f.trunWalk(traf)
+	if walk == nil && len(traf.Truns) == 1 && len(traf.Truns[0].Samples) != 0 {
+		trun := traf.Truns[0]
+		trun.AddSampleDefaultValues(tfhd, trex)
+		offset, err := f.singleTrunOffset(tfhd, trun)
+		if err != nil {
+			return dst, err
+		}
+		return trun.appendFullSamples(dst, offset, baseTime, f.Mdat)
+	}
 	origLen := len(dst)
 	var offsetInMdat uint64
 	offsets := f.trunOffsets(traf)

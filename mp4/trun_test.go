@@ -206,6 +206,9 @@ func TestGetFullSamplesTruncatedMdat(t *testing.T) {
 	})
 	mdat := &mp4.MdatBox{Data: []byte{0, 1, 2, 3, 4, 5}} // 6 bytes, but 8 declared
 
+	if _, err := trun.GetFullSamples(7, 0, mdat); err == nil {
+		t.Error("expected error when the run starts outside mdat data")
+	}
 	if _, err := trun.GetFullSamples(0, 0, mdat); err == nil {
 		t.Error("expected error when sample sizes point outside mdat data, got nil")
 	}

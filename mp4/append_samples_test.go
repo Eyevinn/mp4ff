@@ -699,7 +699,7 @@ func TestStreamSampleSizesBoundedByMdat(t *testing.T) {
 }
 
 func TestImplicitTrunOffsets(t *testing.T) {
-	// Each layout has three samples. Explicit offsets are relative to the payload start.
+	// Each nonempty layout has three samples. Explicit offsets are relative to the payload start.
 	const implicit = -1
 	const fileStart = -3
 	const (
@@ -716,22 +716,25 @@ func TestImplicitTrunOffsets(t *testing.T) {
 		name string
 		base int
 		runs []run
-		want string // empty for an invalid offset
+		want string
 	}{
+		{"single empty", moofBase, []run{{0, implicit}}, ""},
+		{"single at zero", payloadBase, []run{{3, fileStart}}, "abcdef"},
+		{"single overflow", maxBase, []run{{3, 0}}, "error"},
 		{"base-data-offset", payloadBase, []run{{1, implicit}, {2, implicit}}, "abcdef"},
 		{"default-base-is-moof", moofBase, []run{{2, 0}, {1, implicit}}, "abcdef"},
 		{"implicit first at zero", moofAtZero, []run{{1, implicit}, {2, implicit}}, "abcdef"},
 		{"explicit first at zero", payloadBase, []run{{1, fileStart}, {2, implicit}}, "abcdef"},
-		{"later at zero", payloadBase, []run{{1, implicit}, {2, fileStart}}, ""},
+		{"later at zero", payloadBase, []run{{1, implicit}, {2, fileStart}}, "error"},
 		{"successive continuations", moofBase, []run{{1, 0}, {1, implicit}, {1, implicit}}, "abcdef"},
 		{"gap", moofBase, []run{{1, 0}, {1, 4}, {1, implicit}}, "abefgh"},
 		{"empty run sets offset", payloadBase, []run{{1, implicit}, {0, 4}, {2, implicit}}, "abefgh"},
 		{"empty before reset", moofBase, []run{{1, 0}, {0, -2}, {1, 4}, {1, implicit}}, "abefgh"},
-		{"empty before continuation", moofBase, []run{{1, 0}, {0, -2}, {2, implicit}}, ""},
-		{"offset overflow", maxBase, []run{{1, 0}, {2, implicit}}, ""},
-		{"skip overflow", maxBase, []run{{1, implicit}, {2, implicit}}, ""},
-		{"past end", payloadBase, []run{{1, 4}, {2, implicit}}, ""},
-		{"before payload", moofBase, []run{{1, -2}, {2, implicit}}, ""},
+		{"empty before continuation", moofBase, []run{{1, 0}, {0, -2}, {2, implicit}}, "error"},
+		{"offset overflow", maxBase, []run{{1, 0}, {2, implicit}}, "error"},
+		{"skip overflow", maxBase, []run{{1, implicit}, {2, implicit}}, "error"},
+		{"past end", payloadBase, []run{{1, 4}, {2, implicit}}, "error"},
+		{"before payload", moofBase, []run{{1, -2}, {2, implicit}}, "error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
@@ -805,7 +808,7 @@ func checkTrunSamples(t *testing.T, data []byte, want string, firstAtZero bool) 
 	t.Helper()
 	check := func(name string, samples []mp4.FullSample, err error, first int) {
 		t.Helper()
-		if want == "" {
+		if want == "error" {
 			if err == nil {
 				t.Errorf("%s: expected error for sample outside mdat", name)
 			}
@@ -845,13 +848,23 @@ func checkTrunSamples(t *testing.T, data []byte, want string, firstAtZero bool) 
 		iterated = append(iterated, s)
 	}
 	check("Samples", iterated, iterErr, 0)
+	if len(decoded.Moof.Traf.Truns) == 1 && want != "" {
+		interval, err := decoded.GetSampleInterval(nil, 1, 3)
+		if want == "error" {
+			if err == nil {
+				t.Error("GetSampleInterval: expected error for sample outside mdat")
+			}
+		} else if err != nil || string(interval.Data) != want {
+			t.Errorf("GetSampleInterval: got %q, %v, want %q", interval.Data, err, want)
+		}
+	}
 
 	// Only decoded fragments map file position zero to the payload start.
 	if f.Moov == nil {
 		return
 	}
 	if firstAtZero {
-		want = ""
+		want = "error"
 	}
 	called := false
 	sf, err := mp4.InitDecodeStream(bytes.NewReader(data), mp4.WithFragmentCallback(
@@ -861,6 +874,9 @@ func checkTrunSamples(t *testing.T, data []byte, want string, firstAtZero bool) 
 			check("GetSamples", all, err, 0)
 			all, _, err = sa.AppendSamples(nil, nil, 1)
 			check("AppendSamples", all, err, 0)
+			if want == "" {
+				return nil
+			}
 			tail, err := sa.GetSampleRange(1, 2, 3)
 			check("GetSampleRange", tail, err, 2)
 			tail, _, err = sa.AppendSampleRange(nil, nil, 1, 2, 3)
