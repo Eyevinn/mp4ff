@@ -2,6 +2,7 @@ package hevc
 
 import (
 	"bytes"
+	"fmt"
 	"runtime"
 	"testing"
 	"time"
@@ -315,6 +316,58 @@ func TestSliceHeaderNumEntryPointOffsets(t *testing.T) {
 				_, err := ParseSliceHeader(data, spsMap, ppsMap)
 				return err
 			})
+		})
+	}
+}
+
+func TestSliceHeaderExtensionLength(t *testing.T) {
+	spsMap := map[uint32]*SPS{0: {}}
+	ppsMap := map[uint32]*PPS{0: {SliceSegmentHeaderExtensionPresentFlag: true}}
+	slice := func(extLen, extBytes uint) []byte {
+		b := newNalBuilder(NALU_IDR_W_RADL)
+		b.flag(true)  // first_slice_segment_in_pic_flag
+		b.flag(false) // no_output_of_prior_pics_flag
+		b.ue(0)       // slice_pic_parameter_set_id
+		b.ue(2)       // slice_type I
+		b.ue(0)       // slice_qp_delta = 0
+		b.ue(extLen)  // slice_segment_header_extension_length
+		for range extBytes {
+			b.u(0x5a, 8) // slice_segment_header_extension_data_byte
+		}
+		return b.trailingBits() // byte_alignment()
+	}
+	// Each slice carries the extension bytes that its length, or that length cut to 16 bits, declares,
+	// so that only the range check can reject it.
+	cases := []struct {
+		extLen, extBytes uint
+		wantErr          bool
+	}{
+		{0, 0, false},
+		{256, 256, false},
+		{257, 257, true},
+		{65536, 0, true},
+	}
+	for _, c := range cases {
+		t.Run(fmt.Sprintf("length=%d", c.extLen), func(t *testing.T) {
+			data := slice(c.extLen, c.extBytes)
+			if c.wantErr {
+				mustFailPromptly(t, func() error {
+					_, err := ParseSliceHeader(data, spsMap, ppsMap)
+					return err
+				})
+				return
+			}
+			sh, err := ParseSliceHeader(data, spsMap, ppsMap)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := uint(len(sh.SegmentHeaderExtensionDataByte)); uint(sh.SegmentHeaderExtensionLength) != c.extLen ||
+				got != c.extLen {
+				t.Errorf("got length %d with %d bytes, want %d", sh.SegmentHeaderExtensionLength, got, c.extLen)
+			}
+			if int(sh.Size) != len(data) {
+				t.Errorf("got size %d, want %d", sh.Size, len(data))
+			}
 		})
 	}
 }
