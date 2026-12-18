@@ -271,18 +271,19 @@ func (f *Fragment) AppendFullSamples(dst []FullSample, trex *TrexBox) ([]FullSam
 	if traf.Tfdt != nil {
 		baseTime = traf.Tfdt.BaseMediaDecodeTime()
 	}
-	origLen := len(dst)
 	walk := f.trunWalk(traf)
-	for _, trun := range traf.Truns {
+	origLen := len(dst)
+	var offsetInMdat uint64
+	offsets := f.trunOffsets(traf)
+	for nr, trun := range traf.Truns {
 		totalDur := trun.AddSampleDefaultValues(tfhd, trex)
-		var offsetInMdat uint64
 		var err error
 		if walk != nil {
 			offsetInMdat = walk.offset(f, trun)
-		} else if offsetInMdat, err = f.trunOffsetInMdat(tfhd, trun); err != nil {
+		} else if offsetInMdat, err = offsets.checkedOffset(trun, nr, offsetInMdat); err != nil {
 			return dst[:origLen], err
 		}
-		dst, err = trun.AppendFullSamples(dst, uint32(offsetInMdat), baseTime, f.Mdat)
+		dst, err = trun.appendFullSamples(dst, offsetInMdat, baseTime, f.Mdat)
 		if err != nil {
 			return dst[:origLen], err
 		}
@@ -322,15 +323,16 @@ func (f *Fragment) yieldSamples(trex *TrexBox, yield func(FullSample, error) boo
 		return
 	}
 	tfhd := traf.Tfhd
+	var offset uint64
 	walk := f.trunWalk(traf)
+	offsets := f.trunOffsets(traf)
 	for nr, trun := range traf.Truns {
 		trun.AddSampleDefaultValues(tfhd, trex)
-		var offset uint64
 		var err error
 		if walk != nil {
 			offset = walk.offset(f, trun)
 		} else {
-			offset, err = f.trunOffsetInMdat(tfhd, trun)
+			offset, err = offsets.checkedOffset(trun, nr, offset)
 		}
 		if err == nil {
 			err = checkSampleData(f.Mdat.cursorAt(offset), trun.Samples)
@@ -347,12 +349,16 @@ func (f *Fragment) yieldSamples(trex *TrexBox, yield func(FullSample, error) boo
 	if walk != nil {
 		*walk = trunWalk{traf: traf} // start over
 	}
-	for _, trun := range traf.Truns {
-		var offset uint64
+	for nr, trun := range traf.Truns {
 		if walk != nil {
 			offset = walk.offset(f, trun)
 		} else {
-			offset, _ = f.trunOffsetInMdat(tfhd, trun) // checked above
+			var err error
+			offset, err = offsets.checkedOffset(trun, nr, offset)
+			if err != nil {
+				yield(FullSample{}, fmt.Errorf("trun %d: %w", nr+1, err))
+				return
+			}
 		}
 		c := f.Mdat.cursorAt(offset)
 		samples := trun.Samples
@@ -407,13 +413,8 @@ func (f *Fragment) sampleTraf(trex *TrexBox) *TrafBox {
 	return trafForTrackID(f.Moof, trex.TrackID)
 }
 
-// trunOffsetInMdat returns the offset in the mdat payload of the first sample of trun.
-// A decoded fragment has the file positions of its boxes, which the trun data offset is resolved against.
-// A fragment that has not been decoded has no such positions (its mdat StartPos is 0, which cannot be the
-// position of an mdat that follows a moof), so its trun data offset may be unset or relative to positions it
-// does not have. Its sample data are instead where Encode writes them, which is given by trunOffsetInWriteOrder.
-// To take all truns of a traf, use trunWalk for such a fragment.
-func (f *Fragment) trunOffsetInMdat(tfhd *TfhdBox, trun *TrunBox) (uint64, error) {
+// singleTrunOffset resolves the only run of a traf without setting up a walk or keeping run state.
+func (f *Fragment) singleTrunOffset(tfhd *TfhdBox, trun *TrunBox) (uint64, error) {
 	mdat := f.Mdat
 	if mdat == nil {
 		return 0, errors.New("fragment has no mdat")
@@ -421,16 +422,76 @@ func (f *Fragment) trunOffsetInMdat(tfhd *TfhdBox, trun *TrunBox) (uint64, error
 	if mdat.StartPos == 0 {
 		return f.trunOffsetInWriteOrder(trun), nil
 	}
-	baseOffset := trunDataOffset(f.Moof.StartPos, tfhd, trun)
-	if baseOffset == 0 {
+	base := tfhd.baseDataOffset(f.Moof.StartPos)
+	pos := base
+	if trun.HasDataOffset() {
+		var ok bool
+		pos, ok = addTrunOffset(base, trun.DataOffset)
+		if !ok {
+			return 0, errors.New("trun data offset overflow")
+		}
+	}
+	if pos == 0 {
 		return 0, nil
 	}
-	payloadStart := mdat.PayloadAbsoluteOffset()
-	if baseOffset < payloadStart || baseOffset-payloadStart > mdat.payloadSize() {
-		return 0, fmt.Errorf("trun data offset %d is outside mdat payload %d-%d",
-			baseOffset, payloadStart, payloadStart+mdat.payloadSize())
+	start := mdat.PayloadAbsoluteOffset()
+	if pos < start || pos-start > mdat.payloadSize() {
+		return 0, trunOffsetError(pos, start, mdat.payloadSize())
 	}
-	return baseOffset - payloadStart, nil
+	return pos - start, nil
+}
+
+// trunOffsets holds the file positions shared by the runs of a decoded traf.
+type trunOffsets struct {
+	traf                            *TrafBox
+	base, payloadStart, payloadSize uint64
+}
+
+func (f *Fragment) trunOffsets(traf *TrafBox) trunOffsets {
+	o := trunOffsets{traf: traf}
+	if m := f.Mdat; m != nil && m.StartPos != 0 && len(traf.Truns) != 0 {
+		o.base = traf.Tfhd.baseDataOffset(f.Moof.StartPos)
+		o.payloadStart = m.PayloadAbsoluteOffset()
+		o.payloadSize = m.payloadSize()
+	}
+	return o
+}
+
+// checkedOffset returns the offset in the mdat payload. A first run at file position zero
+// starts at the payload start. An implicit later run follows the previous run at prev.
+func (o *trunOffsets) checkedOffset(trun *TrunBox, nr int, prev uint64) (uint64, error) {
+	if o.payloadStart == 0 {
+		return 0, errors.New("fragment has no mdat")
+	}
+	if nr > 0 && !trun.HasDataOffset() {
+		offset := prev + o.traf.Truns[nr-1].SizeOfData()
+		if offset > o.payloadSize && len(trun.Samples) != 0 {
+			return 0, errors.New("implicit trun data offset outside mdat payload")
+		}
+		return offset, nil
+	}
+	pos, ok := o.base, true
+	if trun.HasDataOffset() {
+		pos, ok = addTrunOffset(pos, trun.DataOffset)
+	}
+	if ok && pos == 0 && nr == 0 {
+		return 0, nil
+	}
+	if ok && pos >= o.payloadStart && pos-o.payloadStart <= o.payloadSize {
+		return pos - o.payloadStart, nil
+	}
+	// An empty run needs no data. Carry an invalid position until an explicit offset resets it.
+	if len(trun.Samples) == 0 {
+		return math.MaxUint64, nil
+	}
+	if !ok {
+		return 0, errors.New("trun data offset overflow")
+	}
+	return 0, trunOffsetError(pos, o.payloadStart, o.payloadSize)
+}
+
+func trunOffsetError(pos, start, size uint64) error {
+	return fmt.Errorf("trun data offset %d is outside mdat payload %d-%d", pos, start, start+size)
 }
 
 // trunOffsetInWriteOrder returns the offset in the mdat payload of the first sample of trun in a fragment that has
@@ -472,9 +533,8 @@ type trunWalk struct {
 }
 
 // trunWalk returns a trunWalk for the truns of traf if the fragment has not been decoded, and nil otherwise, when
-// trunOffsetInMdat gives the offsets. The callers branch on it, so that trunOffsetInMdat, which decoded fragments
-// call for every trun, has no call to the walk, which would make it slower. It is inlined, so the trunWalk does not
-// escape.
+// trunOffsets gives the offsets. A decoded mdat follows the moof, so its StartPos cannot be zero.
+// The callers branch on the walk to keep it out of checkedOffset.
 func (f *Fragment) trunWalk(traf *TrafBox) *trunWalk {
 	if f.Mdat != nil && f.Mdat.StartPos == 0 {
 		return &trunWalk{traf: traf}
@@ -889,7 +949,7 @@ func (f *Fragment) GetSampleInterval(trex *TrexBox, startSampleNr, endSampleNr u
 	}
 	tfhd, trun := traf.Tfhd, traf.Trun
 	_ = trun.AddSampleDefaultValues(tfhd, trex)
-	offsetInMdat, err := f.trunOffsetInMdat(tfhd, trun)
+	offsetInMdat, err := f.singleTrunOffset(tfhd, trun)
 	if err != nil {
 		return SampleInterval{}, err
 	}

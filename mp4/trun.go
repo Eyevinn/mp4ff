@@ -423,9 +423,14 @@ func (t *TrunBox) GetFullSamples(offsetInMdat uint32, baseDecodeTime uint64, mda
 // To fill missing individual values from tfhd and trex defaults, call trun.AddSampleDefaultValues() before this call
 func (t *TrunBox) AppendFullSamples(dst []FullSample, offsetInMdat uint32, baseDecodeTime uint64,
 	mdat *MdatBox) ([]FullSample, error) {
+	return t.appendFullSamples(dst, uint64(offsetInMdat), baseDecodeTime, mdat)
+}
+
+func (t *TrunBox) appendFullSamples(dst []FullSample, offsetInMdat, baseDecodeTime uint64,
+	mdat *MdatBox) ([]FullSample, error) {
 	origLen := len(dst)
 	dst = slices.Grow(dst, len(t.Samples))
-	c := mdat.cursorAt(uint64(offsetInMdat))
+	c := mdat.cursorAt(offsetInMdat)
 	samples := t.Samples
 	var pos uint64 // position of sample i in rest
 	var accDur uint64 = 0
