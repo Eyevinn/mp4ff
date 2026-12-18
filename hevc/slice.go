@@ -402,8 +402,12 @@ func ParseSliceHeader(nalu []byte, spsMap map[uint32]*SPS, ppsMap map[uint32]*PP
 		}
 	}
 	if pps.SliceSegmentHeaderExtensionPresentFlag {
-		// value shall be in the range of 0 to 256, inclusive
-		sh.SegmentHeaderExtensionLength = uint16(r.ReadExpGolomb())
+		extLen := r.ReadExpGolomb()
+		if extLen > maxSegmentHeaderExtensionLength {
+			return sh, fmt.Errorf("slice_segment_header_extension_length %d exceeds %d", extLen,
+				maxSegmentHeaderExtensionLength)
+		}
+		sh.SegmentHeaderExtensionLength = uint16(extLen)
 		if sh.SegmentHeaderExtensionLength > 0 {
 			sh.SegmentHeaderExtensionDataByte = make([]byte, sh.SegmentHeaderExtensionLength)
 			for i := uint16(0); i < sh.SegmentHeaderExtensionLength; i++ {
@@ -433,6 +437,10 @@ func ParseSliceHeader(nalu []byte, spsMap map[uint32]*SPS, ppsMap map[uint32]*PP
 
 // maxOffsetLenMinus1 is the upper bound of offset_len_minus1 according to Section 7.4.7.1.
 const maxOffsetLenMinus1 = 31
+
+// maxSegmentHeaderExtensionLength is the upper bound of slice_segment_header_extension_length according to
+// Section 7.4.7.1.
+const maxSegmentHeaderExtensionLength = 256
 
 // maxNumEntryPointOffsets returns the upper bound of num_entry_point_offsets according to
 // Section 7.4.7.1, which depends on the tiles and the CTB rows of the picture. ok is false if
