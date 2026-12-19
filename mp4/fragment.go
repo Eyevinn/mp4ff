@@ -722,12 +722,7 @@ func (f *Fragment) AddSamples(ss []Sample, baseMediaDecodeTime uint64) {
 // New trun boxes will be created if latest trun of fragment is not in this track
 // baseMediaDecodeTime will be used only for first sample in a trun
 func (f *Fragment) AddSampleToTrack(s Sample, trackID uint32, baseMediaDecodeTime uint64) error {
-	var traf *TrafBox
-	for _, traf = range f.Moof.Trafs {
-		if traf.Tfhd.TrackID == trackID {
-			break
-		}
-	}
+	traf := trafForTrackID(f.Moof, trackID)
 	if traf == nil {
 		return fmt.Errorf("no track with trackID=%d", trackID)
 	}
