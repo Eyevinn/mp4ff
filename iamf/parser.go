@@ -502,12 +502,9 @@ func FlacDecoderConfig(sr bits.SliceReader, codecConfig *IamfCodecConfig) error 
 	codecConfig.Extradata = extradata
 	codecConfig.ExtradataSize = int32(len(extradata))
 
-	// Extract sample rate from STREAMINFO
+	// Extract sample rate from STREAMINFO (20 bits starting at byte offset 10)
 	if len(extradata) >= 13 {
-		xsr := bits.NewFixedSliceReader(extradata)
-		buf := bytes.NewBuffer(xsr.ReadBytes(10))
-		br := bits.NewReader(buf)
-		sampleRate := br.Read(24) >> 4
+		sampleRate := (uint32(extradata[10]) << 12) | (uint32(extradata[11]) << 4) | (uint32(extradata[12]) >> 4)
 		codecConfig.SampleRate = int32(sampleRate)
 	}
 
@@ -526,11 +523,11 @@ func PcmDecoderConfig(sr bits.SliceReader, codecConfig *IamfCodecConfig) error {
 		return sr.AccError()
 	}
 
-	sampleSize := (sampleSizeRaw / 8) - 2 // 16, 24, 32 bits
-
-	if sampleFormat > 1 || sampleSize > 2 || codecConfig.AudioRollDistance != 0 {
+	if sampleFormat > 1 || (sampleSizeRaw != 16 && sampleSizeRaw != 24 && sampleSizeRaw != 32) || codecConfig.AudioRollDistance != 0 {
 		return errors.New("invalid pcm decoder config")
 	}
+
+	sampleSize := (sampleSizeRaw / 8) - 2 // 16, 24, 32 bits
 
 	sampleRate := sr.ReadUint32()
 	if sr.AccError() != nil {
@@ -641,8 +638,8 @@ func scalableChannelLayoutConfig(sr bits.SliceReader, audioElement *IamfAudioEle
 		return errors.New("invalid number of layers")
 	}
 
-	audioElement.Layers = make([]*IamfLayer, numLayers)
-	audioElement.NumLayers = uint32(numLayers)
+	audioElement.Layers = make([]*IamfLayer, 0, numLayers)
+	audioElement.NumLayers = 0
 
 	k := 0
 

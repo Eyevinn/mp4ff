@@ -38,7 +38,7 @@
      IAMF Context:
        Codec Configs (0):
        Audio Elements (1):
-         AudioElementID=301 Type=Channel CodecConfigID=0 NumSubstreams=1 NumLayers=2
+         AudioElementID=301 Type=Channel CodecConfigID=0 NumSubstreams=1 NumLayers=1
            Layer[0]: Stereo (System A - 0+2+0)
              OutputGain: 0/0
            Substream[0]: ID=16
