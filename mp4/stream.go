@@ -255,8 +255,10 @@ func (fsa *fragmentSampleAccessor) GetSample(trackID uint32, sampleNr uint32) (*
 	if traf.Tfdt != nil {
 		baseTime = traf.Tfdt.BaseMediaDecodeTime()
 	}
-	moofStartPos := moof.StartPos
+	base := tfhd.baseDataOffset(moof.StartPos)
+	offset := base
 	mdat := fsa.fragment.Mdat
+	payloadStart := mdat.PayloadAbsoluteOffset()
 
 	// Find which trun contains this sample and the sample's position
 	sampleIdx := uint32(1)
@@ -264,49 +266,20 @@ func (fsa *fragmentSampleAccessor) GetSample(trackID uint32, sampleNr uint32) (*
 		trun.AddSampleDefaultValues(tfhd, fsa.trex(tfhd.TrackID))
 		samples := trun.GetSamples()
 
-		if sampleIdx+uint32(len(samples)) <= sampleNr {
-			// This sample is in a later trun
-			for _, s := range samples {
-				baseTime += uint64(s.Dur)
-			}
-			sampleIdx += uint32(len(samples))
+		offset = trunDataOffset(base, offset, trun)
+		n := min(sampleNr-sampleIdx, uint32(len(samples)))
+		offset, baseTime = skipSamples(payloadStart, offset, baseTime, samples[:n])
+		sampleIdx += n
+		if n == uint32(len(samples)) {
 			continue
 		}
-
-		// Sample is in this trun
-		offsetInTrun := sampleNr - sampleIdx
-		if offsetInTrun >= uint32(len(samples)) {
-			return nil, fmt.Errorf("sample number %d out of range", sampleNr)
-		}
-
-		sample := samples[offsetInTrun]
-
-		// Accumulate decode time for samples before this one in the trun
-		for i := uint32(0); i < offsetInTrun; i++ {
-			baseTime += uint64(samples[i].Dur)
-		}
-
-		// Calculate file offset for this sample
-		baseOffset := moofStartPos
-		if tfhd.HasBaseDataOffset() {
-			baseOffset = tfhd.BaseDataOffset
-		} else if tfhd.DefaultBaseIfMoof() {
-			baseOffset = moofStartPos
-		}
-		if trun.HasDataOffset() {
-			baseOffset = uint64(int64(trun.DataOffset) + int64(baseOffset))
-		}
-
-		// Add size of samples before this one in the trun
-		for i := uint32(0); i < offsetInTrun; i++ {
-			baseOffset += uint64(samples[i].Size)
-		}
+		sample := samples[n]
 
 		// Read just this sample's data
-		if err := fsa.checkInMdat(baseOffset, uint64(sample.Size)); err != nil {
+		if err := fsa.checkInMdat(offset, uint64(sample.Size)); err != nil {
 			return nil, fmt.Errorf("sample %d: %w", sampleNr, err)
 		}
-		data, err := mdat.ReadData(int64(baseOffset), int64(sample.Size), fsa.boxSeekReader)
+		data, err := mdat.ReadData(int64(offset), int64(sample.Size), fsa.boxSeekReader)
 		if err != nil {
 			return nil, fmt.Errorf("read sample data: %w", err)
 		}
@@ -345,8 +318,10 @@ func (fsa *fragmentSampleAccessor) GetSampleRange(trackID uint32, startSampleNr,
 	if traf.Tfdt != nil {
 		baseTime = traf.Tfdt.BaseMediaDecodeTime()
 	}
-	moofStartPos := moof.StartPos
+	base := tfhd.baseDataOffset(moof.StartPos)
+	offset := base
 	mdat := fsa.fragment.Mdat
+	payloadStart := mdat.PayloadAbsoluteOffset()
 
 	var result []FullSample
 	sampleIdx := uint32(1)
@@ -357,24 +332,16 @@ func (fsa *fragmentSampleAccessor) GetSampleRange(trackID uint32, startSampleNr,
 		samples := trun.GetSamples()
 
 		// Calculate base offset for this trun
-		baseOffset := moofStartPos
-		if tfhd.HasBaseDataOffset() {
-			baseOffset = tfhd.BaseDataOffset
-		} else if tfhd.DefaultBaseIfMoof() {
-			baseOffset = moofStartPos
-		}
-		if trun.HasDataOffset() {
-			baseOffset = uint64(int64(trun.DataOffset) + int64(baseOffset))
-		}
+		offset = trunDataOffset(base, offset, trun)
 
-		for len(samples) > 0 && sampleIdx < startSampleNr {
-			baseTime += uint64(samples[0].Dur)
-			baseOffset += uint64(samples[0].Size)
-			sampleIdx++
-			samples = samples[1:]
+		if sampleIdx < startSampleNr {
+			n := min(startSampleNr-sampleIdx, uint32(len(samples)))
+			offset, baseTime = skipSamples(payloadStart, offset, baseTime, samples[:n])
+			sampleIdx += n
+			samples = samples[n:]
 		}
 		if sampleIdx <= endSampleNr {
-			fsa.prefetchSampleRun(baseOffset, samples[:min(uint64(len(samples)), uint64(endSampleNr-sampleIdx)+1)])
+			fsa.prefetchSampleRun(offset, samples[:min(uint64(len(samples)), uint64(endSampleNr-sampleIdx)+1)])
 		}
 
 		for i, sample := range samples {
@@ -388,10 +355,10 @@ func (fsa *fragmentSampleAccessor) GetSampleRange(trackID uint32, startSampleNr,
 			rangeStarted = true
 
 			// Read this sample's data
-			if err := fsa.checkInMdat(baseOffset, uint64(sample.Size)); err != nil {
+			if err := fsa.checkInMdat(offset, uint64(sample.Size)); err != nil {
 				return nil, fmt.Errorf("sample %d: %w", currentSampleNr, err)
 			}
-			data, err := mdat.ReadData(int64(baseOffset), int64(sample.Size), fsa.boxSeekReader)
+			data, err := mdat.ReadData(int64(offset), int64(sample.Size), fsa.boxSeekReader)
 			if err != nil {
 				return nil, fmt.Errorf("read sample %d data: %w", currentSampleNr, err)
 			}
@@ -402,7 +369,7 @@ func (fsa *fragmentSampleAccessor) GetSampleRange(trackID uint32, startSampleNr,
 			})
 
 			baseTime += uint64(sample.Dur)
-			baseOffset += uint64(sample.Size)
+			offset += uint64(sample.Size)
 		}
 
 		sampleIdx += uint32(len(samples))
@@ -435,29 +402,21 @@ func (fsa *fragmentSampleAccessor) GetSamples(trackID uint32) ([]FullSample, err
 	if traf.Tfdt != nil {
 		baseTime = traf.Tfdt.BaseMediaDecodeTime()
 	}
-	moofStartPos := moof.StartPos
+	base := tfhd.baseDataOffset(moof.StartPos)
+	offset := base
 	mdat := fsa.fragment.Mdat
 
 	var samples []FullSample
 	for _, trun := range traf.Truns {
 		trun.AddSampleDefaultValues(tfhd, fsa.trex(tfhd.TrackID))
-		baseOffset := moofStartPos
-		if tfhd.HasBaseDataOffset() {
-			baseOffset = tfhd.BaseDataOffset
-		} else if tfhd.DefaultBaseIfMoof() {
-			baseOffset = moofStartPos
-		}
-		if trun.HasDataOffset() {
-			baseOffset = uint64(int64(trun.DataOffset) + int64(baseOffset))
-		}
+		offset = trunDataOffset(base, offset, trun)
 
-		fsa.prefetchSampleRun(baseOffset, trun.GetSamples())
-		offsetInFile := baseOffset
+		fsa.prefetchSampleRun(offset, trun.GetSamples())
 		for _, sample := range trun.GetSamples() {
-			if err := fsa.checkInMdat(offsetInFile, uint64(sample.Size)); err != nil {
+			if err := fsa.checkInMdat(offset, uint64(sample.Size)); err != nil {
 				return nil, err
 			}
-			data, err := mdat.ReadData(int64(offsetInFile), int64(sample.Size), fsa.boxSeekReader)
+			data, err := mdat.ReadData(int64(offset), int64(sample.Size), fsa.boxSeekReader)
 			if err != nil {
 				return nil, fmt.Errorf("read sample data: %w", err)
 			}
@@ -467,7 +426,7 @@ func (fsa *fragmentSampleAccessor) GetSamples(trackID uint32) ([]FullSample, err
 				Data:       data,
 			})
 			baseTime += uint64(sample.Dur)
-			offsetInFile += uint64(sample.Size)
+			offset += uint64(sample.Size)
 		}
 	}
 
@@ -555,22 +514,26 @@ func (fsa *fragmentSampleAccessor) appendSamples(dst []FullSample, buf []byte, t
 		baseTime = traf.Tfdt.BaseMediaDecodeTime()
 	}
 	sampleNr = 1
+	payloadStart := fsa.fragment.Mdat.PayloadAbsoluteOffset()
+	base := tfhd.baseDataOffset(fsa.fragment.Moof.StartPos)
+	offset := base
 	for _, trun := range traf.Truns {
-		offset := trunDataOffset(fsa.fragment.Moof.StartPos, tfhd, trun)
+		offset = trunDataOffset(base, offset, trun)
+		samples := trun.Samples
+		if sampleNr < startSampleNr {
+			n := min(startSampleNr-sampleNr, uint32(len(samples)))
+			offset, baseTime = skipSamples(payloadStart, offset, baseTime, samples[:n])
+			sampleNr += n
+			samples = samples[n:]
+		}
 		first := len(dst)
-		readStart := uint64(0)
 		readSize := 0
-		for _, s := range trun.Samples {
-			switch {
-			case sampleNr < startSampleNr:
-				offset += uint64(s.Size)
-			case sampleNr <= endSampleNr:
-				if readSize == 0 {
-					readStart = offset
-				}
-				dst = append(dst, FullSample{Sample: s, DecodeTime: baseTime})
-				readSize += int(s.Size)
+		for _, s := range samples {
+			if sampleNr > endSampleNr {
+				break
 			}
+			dst = append(dst, FullSample{Sample: s, DecodeTime: baseTime})
+			readSize += int(s.Size)
 			baseTime += uint64(s.Dur)
 			sampleNr++
 		}
@@ -578,9 +541,10 @@ func (fsa *fragmentSampleAccessor) appendSamples(dst []FullSample, buf []byte, t
 			continue
 		}
 		var err error
-		if buf, err = fsa.appendReadAt(buf, int64(readStart), readSize); err != nil {
+		if buf, err = fsa.appendReadAt(buf, int64(offset), readSize); err != nil {
 			return dst[:origDstLen], buf[:origBufLen], fmt.Errorf("read sample data: %w", err)
 		}
+		offset += uint64(readSize)
 	}
 	pos := origBufLen
 	for i := origDstLen; i < len(dst); i++ {
@@ -625,17 +589,46 @@ func trafForTrackID(moof *MoofBox, trackID uint32) *TrafBox {
 	return nil
 }
 
-// trunDataOffset returns the absolute file position of the first sample of trun.
-func trunDataOffset(moofStartPos uint64, tfhd *TfhdBox, trun *TrunBox) uint64 {
-	// The default is moofStartPos according to Section 8.8.7.1
-	baseOffset := moofStartPos
+func (tfhd *TfhdBox) baseDataOffset(moofStartPos uint64) uint64 {
 	if tfhd.HasBaseDataOffset() {
-		baseOffset = tfhd.BaseDataOffset
+		return tfhd.BaseDataOffset
 	}
-	if trun.HasDataOffset() {
-		baseOffset = uint64(int64(trun.DataOffset) + int64(baseOffset))
+	return moofStartPos
+}
+
+// trunDataOffset returns the absolute file position of the first sample of trun.
+// With no data offset a run continues at the end of the preceding run,
+// or at the traf base for the first run (ISO/IEC 14496-12 Section 8.8.8).
+func trunDataOffset(base, next uint64, trun *TrunBox) uint64 {
+	if !trun.HasDataOffset() {
+		return next
 	}
-	return baseOffset
+	pos, ok := addTrunOffset(base, trun.DataOffset)
+	if !ok {
+		return math.MaxUint64 // outside the stream's seek range, even after skipping samples
+	}
+	return pos
+}
+
+// addTrunOffset applies a signed displacement to an unsigned file position.
+// The position must decrease exactly when the displacement is negative.
+func addTrunOffset(base uint64, delta int32) (uint64, bool) {
+	pos := base + uint64(delta)
+	return pos, (pos < base) == (delta < 0)
+}
+
+// skipSamples advances the file position and decode time past a run or part of it.
+// Keep an invalid position from advancing into the mdat before the next read checks it.
+func skipSamples(payloadStart, offset, decodeTime uint64, samples []Sample) (uint64, uint64) {
+	var size uint64
+	for _, s := range samples {
+		size += uint64(s.Size)
+		decodeTime += uint64(s.Dur)
+	}
+	if offset < payloadStart || size > math.MaxUint64-offset {
+		return offset, decodeTime
+	}
+	return offset + size, decodeTime
 }
 
 // ReadMdatData reads the raw mdat payload of the fragment into dst in a single read.

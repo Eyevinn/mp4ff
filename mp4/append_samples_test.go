@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"runtime"
 	"sync"
@@ -694,5 +695,254 @@ func TestStreamSampleSizesBoundedByMdat(t *testing.T) {
 				t.Errorf("allocated %d bytes for a %d-byte stream", allocated, len(data))
 			}
 		})
+	}
+}
+
+func TestImplicitTrunOffsets(t *testing.T) {
+	// Each nonempty layout has three samples. Explicit offsets are relative to the payload start.
+	const implicit = -1
+	const fileStart = -3
+	const (
+		moofBase = iota
+		payloadBase
+		maxBase
+		moofAtZero
+	)
+	type run struct {
+		count  int
+		offset int32
+	}
+	for _, tc := range []struct {
+		name string
+		base int
+		runs []run
+		want string
+	}{
+		{"single empty", moofBase, []run{{0, implicit}}, ""},
+		{"single at zero", payloadBase, []run{{3, fileStart}}, "abcdef"},
+		{"single overflow", maxBase, []run{{3, 0}}, "error"},
+		{"base-data-offset", payloadBase, []run{{1, implicit}, {2, implicit}}, "abcdef"},
+		{"default-base-is-moof", moofBase, []run{{2, 0}, {1, implicit}}, "abcdef"},
+		{"implicit first at zero", moofAtZero, []run{{1, implicit}, {2, implicit}}, "abcdef"},
+		{"explicit first at zero", payloadBase, []run{{1, fileStart}, {2, implicit}}, "abcdef"},
+		{"later at zero", payloadBase, []run{{1, implicit}, {2, fileStart}}, "error"},
+		{"successive continuations", moofBase, []run{{1, 0}, {1, implicit}, {1, implicit}}, "abcdef"},
+		{"gap", moofBase, []run{{1, 0}, {1, 4}, {1, implicit}}, "abefgh"},
+		{"empty run sets offset", payloadBase, []run{{1, implicit}, {0, 4}, {2, implicit}}, "abefgh"},
+		{"empty before reset", moofBase, []run{{1, 0}, {0, -2}, {1, 4}, {1, implicit}}, "abefgh"},
+		{"empty before continuation", moofBase, []run{{1, 0}, {0, -2}, {2, implicit}}, "error"},
+		{"offset overflow", maxBase, []run{{1, 0}, {2, implicit}}, "error"},
+		{"skip overflow", maxBase, []run{{1, implicit}, {2, implicit}}, "error"},
+		{"past end", payloadBase, []run{{1, 4}, {2, implicit}}, "error"},
+		{"before payload", moofBase, []run{{1, -2}, {2, implicit}}, "error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if tc.base != moofAtZero {
+				init := mp4.CreateEmptyInit()
+				init.AddEmptyTrack(1000, "video", "und")
+				if err := init.Encode(&buf); err != nil {
+					t.Fatal(err)
+				}
+			}
+			frag, err := mp4.CreateMultiTrackFragment(1, []uint32{1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			traf := frag.Moof.Traf
+			traf.Tfhd.Flags |= mp4.TfhdDefaultSampleSizePresentFlag
+			traf.Tfhd.DefaultSampleSize = 2
+			for _, r := range tc.runs {
+				trun := &mp4.TrunBox{Samples: make([]mp4.Sample, r.count)}
+				if r.offset != implicit {
+					trun.Flags = mp4.TrunDataOffsetPresentFlag
+					trun.DataOffset = r.offset
+				}
+				_ = traf.AddChild(trun)
+			}
+			if tc.base == payloadBase || tc.base == maxBase {
+				traf.Tfhd.Flags &^= mp4.TfhdDefaultBaseIsMoofFlag
+				traf.Tfhd.Flags |= mp4.TfhdBaseDataOffsetPresentFlag
+			}
+			first := traf.Trun
+			if tc.base == maxBase && !first.HasDataOffset() {
+				first.Flags |= mp4.TrunSampleSizePresentFlag
+			}
+			start := uint64(buf.Len()) + frag.Moof.Size() + 8
+			switch tc.base {
+			case payloadBase:
+				traf.Tfhd.BaseDataOffset = start
+				for _, trun := range traf.Truns {
+					if trun.DataOffset == fileStart {
+						trun.DataOffset = -int32(start)
+					}
+				}
+			case maxBase:
+				// The displacement or skipped sample size would wrap the base to the payload start.
+				traf.Tfhd.BaseDataOffset = math.MaxUint64
+				if first.HasDataOffset() {
+					first.DataOffset = int32(start + 1)
+				} else {
+					first.Samples[0].Size = uint32(start + 1)
+				}
+			case moofBase:
+				for _, trun := range traf.Truns {
+					if trun.HasDataOffset() {
+						trun.DataOffset += int32(frag.Moof.Size() + 8)
+					}
+				}
+			}
+			frag.Mdat.Data = []byte("abcdefgh")
+			if err := frag.Moof.Encode(&buf); err != nil {
+				t.Fatal(err)
+			}
+			if err := frag.Mdat.Encode(&buf); err != nil {
+				t.Fatal(err)
+			}
+			checkTrunSamples(t, buf.Bytes(), tc.want, tc.runs[0].offset == fileStart)
+		})
+	}
+}
+
+func checkTrunSamples(t *testing.T, data []byte, want string, firstAtZero bool) {
+	t.Helper()
+	check := func(name string, samples []mp4.FullSample, err error, first int) {
+		t.Helper()
+		if want == "error" {
+			if err == nil {
+				t.Errorf("%s: expected error for sample outside mdat", name)
+			}
+			return
+		}
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			return
+		}
+		var got string
+		for _, s := range samples {
+			if len(s.Data) != 2 {
+				t.Errorf("%s: got sample size %d, want 2", name, len(s.Data))
+			}
+			got += string(s.Data)
+		}
+		if got != want[first:] {
+			t.Errorf("%s: got %q, want %q", name, got, want[first:])
+		}
+	}
+	f, err := mp4.DecodeFile(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded := f.Segments[0].Fragments[0]
+	samples, err := decoded.GetFullSamples(nil)
+	check("GetFullSamples", samples, err, 0)
+	samples, err = decoded.AppendFullSamples(nil, nil)
+	check("AppendFullSamples", samples, err, 0)
+	var iterated []mp4.FullSample
+	var iterErr error
+	for s, err := range decoded.Samples(nil) {
+		if err != nil {
+			iterErr = err
+			break
+		}
+		iterated = append(iterated, s)
+	}
+	check("Samples", iterated, iterErr, 0)
+	if len(decoded.Moof.Traf.Truns) == 1 && want != "" {
+		interval, err := decoded.GetSampleInterval(nil, 1, 3)
+		if want == "error" {
+			if err == nil {
+				t.Error("GetSampleInterval: expected error for sample outside mdat")
+			}
+		} else if err != nil || string(interval.Data) != want {
+			t.Errorf("GetSampleInterval: got %q, %v, want %q", interval.Data, err, want)
+		}
+	}
+
+	// Only decoded fragments map file position zero to the payload start.
+	if f.Moov == nil {
+		return
+	}
+	if firstAtZero {
+		want = "error"
+	}
+	called := false
+	sf, err := mp4.InitDecodeStream(bytes.NewReader(data), mp4.WithFragmentCallback(
+		func(_ *mp4.Fragment, sa mp4.SampleAccessor) error {
+			called = true
+			all, err := sa.GetSamples(1)
+			check("GetSamples", all, err, 0)
+			all, _, err = sa.AppendSamples(nil, nil, 1)
+			check("AppendSamples", all, err, 0)
+			if want == "" {
+				return nil
+			}
+			tail, err := sa.GetSampleRange(1, 2, 3)
+			check("GetSampleRange", tail, err, 2)
+			tail, _, err = sa.AppendSampleRange(nil, nil, 1, 2, 3)
+			check("AppendSampleRange", tail, err, 2)
+			last, err := sa.GetSample(1, 3)
+			var one []mp4.FullSample
+			if last != nil {
+				one = append(one, *last)
+			}
+			check("GetSample", one, err, 4)
+			return nil
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sf.ProcessFragments(); err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Fatal("no fragment callback")
+	}
+}
+
+func TestFullSamplesBeyond32Bits(t *testing.T) {
+	frag, err := mp4.CreateMultiTrackFragment(1, []uint32{1, 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Share one data part to put track 2 at payload offset 1<<32.
+	part := make([]byte, 1<<20)
+	for range 4096 {
+		if err := frag.AddSampleToTrack(mp4.Sample{Size: uint32(len(part))}, 1, 0); err != nil {
+			t.Fatal(err)
+		}
+		frag.Mdat.AddSampleDataPart(part)
+	}
+	last := mp4.FullSample{Sample: mp4.Sample{Size: 2}, Data: []byte("ab")}
+	if err := frag.AddFullSampleToTrack(last, 2); err != nil {
+		t.Fatal(err)
+	}
+	samples, err := frag.GetFullSamples(&mp4.TrexBox{TrackID: 2})
+	if err != nil || len(samples) != 1 || !bytes.Equal(samples[0].Data, last.Data) {
+		t.Errorf("got %v, %v, want ab", samples, err)
+	}
+}
+
+func TestTrunOffsetsAtHighPosition(t *testing.T) {
+	var decoder mp4.FragmentDecoder
+	frag, err := decoder.DecodeSR(bits.NewFixedSliceReader(interleavedSegment(t)), 1<<63+32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	traf := frag.Moof.Traf
+	want := bytes.Repeat([]byte{16}, 100) // first sample of track 1
+	samples, err := frag.GetFullSamples(nil)
+	if err != nil || len(samples) == 0 || !bytes.Equal(samples[0].Data, want) {
+		t.Errorf("positive moof-relative offset: wrong first sample, err %v", err)
+	}
+
+	// Read just the first run with a negative offset from the end of the payload.
+	traf.Truns = traf.Truns[:1]
+	traf.Tfhd.Flags = mp4.TfhdBaseDataOffsetPresentFlag
+	traf.Tfhd.BaseDataOffset = frag.Mdat.PayloadAbsoluteOffset() + frag.Mdat.DataLength()
+	traf.Trun.DataOffset = -int32(frag.Mdat.DataLength())
+	samples, err = frag.GetFullSamples(nil)
+	if err != nil || len(samples) == 0 || !bytes.Equal(samples[0].Data, want) {
+		t.Errorf("negative base-relative offset: wrong first sample, err %v", err)
 	}
 }
