@@ -257,6 +257,15 @@ func TestPcmDecoderConfigInvalid(t *testing.T) {
 	if err := PcmDecoderConfig(sr3, cc3); err == nil {
 		t.Error("expected error for trailing bytes")
 	}
+
+	// bit depths other than 16, 24, 32 are invalid
+	for _, sampleSize := range []byte{8, 17, 20, 31, 39} {
+		sr4 := bits.NewFixedSliceReader([]byte{0x00, sampleSize, 0x00, 0x00, 0xbb, 0x80})
+		cc4 := &IamfCodecConfig{}
+		if err := PcmDecoderConfig(sr4, cc4); err == nil {
+			t.Errorf("expected error for sample_size=%d", sampleSize)
+		}
+	}
 }
 
 func TestOpusDecoderConfigInvalid(t *testing.T) {
@@ -310,15 +319,14 @@ func TestFlacDecoderConfigInvalid(t *testing.T) {
 
 func TestFlacDecoderConfigOK(t *testing.T) {
 	// 4 bytes metadata block header + STREAMINFO (>=18 bytes).
-	// Note: the current FLAC parser reads sample_rate from the start of the
-	// STREAMINFO block (offset 0) rather than the spec-required offset 10.
-	// We test the implemented behavior.
+	// Per RFC 9639 Section 8.2, sample rate is 20 bits starting at STREAMINFO byte 10.
 	data := make([]byte, 4+18)
-	// 24-bit value at extradata[0..2] where (val >> 4) == 48000
-	// 48000 << 4 = 0xBB800 — bytes 0x0B 0xB8 0x00
-	data[4] = 0x0B
-	data[5] = 0xB8
-	data[6] = 0x00
+	// Non-zero min/max block size (4096) at STREAMINFO bytes 0..3.
+	data[4], data[5], data[6], data[7] = 0x10, 0x00, 0x10, 0x00
+	// 48000 Hz at STREAMINFO bytes 10..12: 48000 << 4 = 0x0BB800 -> 0x0B, 0xB8, 0x00.
+	data[14] = 0x0B
+	data[15] = 0xB8
+	data[16] = 0x00
 	sr := bits.NewFixedSliceReader(data)
 	cc := &IamfCodecConfig{}
 	if err := FlacDecoderConfig(sr, cc); err != nil {
@@ -329,6 +337,43 @@ func TestFlacDecoderConfigOK(t *testing.T) {
 	}
 	if cc.ExtradataSize != 18 {
 		t.Errorf("ExtradataSize = %d, want 18", cc.ExtradataSize)
+	}
+}
+
+func TestScalableChannelLayoutConfigLayers(t *testing.T) {
+	ctx := &IamfContext{
+		CodecConfigs:    []*IamfCodecConfig{{CodecConfigID: 0, CodecID: "opus"}},
+		NumCodecConfigs: 1,
+	}
+	payload := []byte{
+		0x01,       // audioElementID
+		0x00,       // type = Channel
+		0x00,       // codecConfigID
+		0x01,       // numSubstreams
+		0x10,       // substreamID
+		0x00,       // numParameters
+		0x20,       // numLayers = 1 (bits 7..5)
+		0x10,       // loudspeakerLayout = 1 (Stereo), no gains
+		0x01, 0x01, // substreamCount = 1, coupledSubstreamCount = 1
+	}
+	if err := audioElementObu(bits.NewFixedSliceReader(payload), ctx); err != nil {
+		t.Fatalf("audioElementObu: %v", err)
+	}
+	ae := ctx.AudioElements[0]
+	if ae.NumLayers != 1 {
+		t.Errorf("NumLayers = %d, want 1", ae.NumLayers)
+	}
+	if len(ae.Layers) != 1 {
+		t.Fatalf("len(Layers) = %d, want 1", len(ae.Layers))
+	}
+	if ae.Layers[0] == nil {
+		t.Fatal("Layers[0] is nil")
+	}
+	if ae.Layers[0].SubstreamCount != 1 || ae.Layers[0].CoupledSubstreamCount != 1 {
+		t.Errorf("Layers[0] = %+v, want {1 1}", *ae.Layers[0])
+	}
+	if ae.Element.NumLayers != 1 || len(ae.Element.Layers) != 1 {
+		t.Errorf("Element layers = %d/%d, want 1/1", ae.Element.NumLayers, len(ae.Element.Layers))
 	}
 }
 
