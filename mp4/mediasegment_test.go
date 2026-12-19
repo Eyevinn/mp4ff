@@ -163,6 +163,43 @@ func TestFragmentifyReusesSamples(t *testing.T) {
 	compareFullSamples(t, got, want)
 }
 
+func TestFragmentifySelectedTrack(t *testing.T) {
+	want := fullSamplesFixture("contiguous", 3, 9000)
+	seg := mp4.NewMediaSegment()
+	first, err := mp4.CreateFragment(1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.AddFullSample(want[0])
+	seg.AddFragment(first)
+	second, err := mp4.CreateMultiTrackFragment(2, []uint32{2, 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range want[1:] {
+		if err := second.AddFullSampleToTrack(sample, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seg.AddFragment(second)
+
+	trex := &mp4.TrexBox{TrackID: 1}
+	out, err := seg.Fragmentify(90000, trex, 2*want[0].Dur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 2 {
+		t.Fatalf("got %d fragments, want 2", len(out))
+	}
+	for i, samples := range [][]mp4.FullSample{want[:2], want[2:]} {
+		got, err := out[i].GetFullSamples(trex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		compareFullSamples(t, got, samples)
+	}
+}
+
 func TestFragmentifyAllocations(t *testing.T) {
 	allocs := func(nrSamples int) float64 {
 		frag, err := mp4.CreateFragment(1, 1)

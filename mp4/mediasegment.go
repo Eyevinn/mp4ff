@@ -215,6 +215,9 @@ func (s *MediaSegment) Fragmentify(timescale uint64, trex *TrexBox, duration uin
 			return nil, fmt.Errorf("moof has no mfhd box")
 		}
 		trackID := inFrag.Moof.Traf.Tfhd.TrackID
+		if trex != nil {
+			trackID = trex.TrackID
+		}
 
 		var err error
 		samples, err = inFrag.AppendFullSamples(samples[:0], trex)
