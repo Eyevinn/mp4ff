@@ -28,6 +28,28 @@ func TestCreateMultiTrackFragment(t *testing.T) {
 	}
 }
 
+func TestAddSampleToUnknownTrack(t *testing.T) {
+	frag, err := mp4.CreateMultiTrackFragment(1, []uint32{1, 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := mp4.FullSample{Sample: mp4.NewSample(0, 10, 1, 0), DecodeTime: 100, Data: []byte{1}}
+	if err := frag.AddSampleToTrack(s.Sample, 3, s.DecodeTime); err == nil {
+		t.Error("AddSampleToTrack accepted unknown track 3")
+	}
+	if err := frag.AddFullSampleToTrack(s, 3); err == nil {
+		t.Error("AddFullSampleToTrack accepted unknown track 3")
+	}
+	for _, traf := range frag.Moof.Trafs {
+		if len(traf.Truns) != 0 || traf.Tfdt.BaseMediaDecodeTime() != 0 {
+			t.Errorf("track %d changed", traf.Tfhd.TrackID)
+		}
+	}
+	if frag.Mdat.GetLazyDataSize() != 0 || frag.Mdat.DataLength() != 0 {
+		t.Error("mdat changed")
+	}
+}
+
 func TestFragmentSampleIntervals(t *testing.T) {
 	frag, err := mp4.CreateFragment(12, 1)
 	if err != nil {
