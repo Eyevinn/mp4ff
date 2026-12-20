@@ -496,6 +496,7 @@ func DecodeFileSR(sr bits.SliceReader, options ...Option) (*File, error) {
 
 	// apply options to change the default decode or encode mode
 	f.ApplyOptions(options...)
+	var cursor sidxCursor
 
 	var boxStartPos uint64 = 0
 	lastBoxType := ""
@@ -561,7 +562,7 @@ LoopBoxes:
 				}
 			}
 		}
-		f.AddChild(box, boxStartPos)
+		f.addChild(box, boxStartPos, &cursor)
 		lastBoxType = boxType
 		boxStartPos += boxSize
 	}

@@ -183,6 +183,7 @@ func DecodeFile(r io.Reader, options ...Option) (*File, error) {
 
 	// apply options to change the default decode or encode mode
 	f.ApplyOptions(options...)
+	var cursor sidxCursor
 
 	var boxStartPos uint64 = 0
 	lastBoxType := ""
@@ -266,7 +267,7 @@ LoopBoxes:
 				}
 			}
 		}
-		f.AddChild(box, boxStartPos)
+		f.addChild(box, boxStartPos, &cursor)
 		lastBoxType = boxType
 		boxStartPos += boxSize
 	}
@@ -305,6 +306,11 @@ func (f *File) Size() uint64 {
 // instead. A sidx after an mdat starts a segment, and so does a moof where a sidx or tfra puts a segment boundary, or
 // every moof with DecStartOnMoof.
 func (f *File) AddChild(child Box, boxStartPos uint64) {
+	// Callers can edit Sidxs or Segments between calls.
+	f.addChild(child, boxStartPos, &sidxCursor{})
+}
+
+func (f *File) addChild(child Box, boxStartPos uint64, cursor *sidxCursor) {
 	lastChildType := ""
 	// The boxes waiting for a moof are the last children, so look at the box before them
 	if n := len(f.Children) - len(f.preMoofBoxes); n > 0 {
@@ -392,8 +398,8 @@ func (f *File) AddChild(child Box, boxStartPos uint64) {
 		// A segment without fragment was started by a styp or sidx box, and this moof belongs to it.
 		// A sidx references the first box of a fragment, while a tfra points to its moof
 		lastSeg := f.LastSegment()
-		if lastSeg == nil || (len(lastSeg.Fragments) > 0 && (f.segmentStartsAt(fragStart) ||
-			(fragStart != boxStartPos && f.segmentStartsAt(boxStartPos)))) {
+		if lastSeg == nil || (len(lastSeg.Fragments) > 0 && (f.segmentStartsAt(fragStart, cursor) ||
+			(fragStart != boxStartPos && f.segmentStartsAt(boxStartPos, cursor)))) {
 			f.startSegment(boxStartPos)
 			fragStart = f.fragmentStart(boxStartPos) // after a waiting chunk styp that now starts the segment
 		}
@@ -516,29 +522,48 @@ func (f *File) clearPreMoofBoxes() {
 	f.preMoofBoxes, f.preMoofPos, f.nrMisplaced = nil, nil, 0
 }
 
+// sidxCursor follows the file-level sidx references in segment order during a decode.
+type sidxCursor struct {
+	box, ref int
+	segment  int
+	pos      uint64
+}
+
+// startsAt advances to segment, keeping its position for all fragments and boxes
+// checked against that boundary. The segment number never decreases during decoding.
+func (c *sidxCursor) startsAt(sidxs []*SidxBox, segment int, pos uint64) bool {
+	idx, startPos := c.segment, c.pos
+	for c.box < len(sidxs) {
+		sx := sidxs[c.box]
+		if c.ref == 0 {
+			startPos = sx.AnchorPoint
+		}
+		for j, ref := range sx.SidxRefs[min(c.ref, len(sx.SidxRefs)):] {
+			if ref.ReferenceType == 1 {
+				break // Skip the rest of this sidx
+			}
+			if idx == segment {
+				c.ref += j
+				c.segment, c.pos = idx, startPos
+				return startPos == pos
+			}
+			startPos += uint64(ref.ReferencedSize)
+			idx++
+		}
+		c.box++
+		c.ref = 0
+	}
+	return false
+}
+
 // segmentStartsAt reports whether a new segment starts with the box at boxStartPos: the first segment, or a
 // position that matches the sidx or tfra, or every fragment with DecStartOnMoof.
-func (f *File) segmentStartsAt(boxStartPos uint64) bool {
+func (f *File) segmentStartsAt(boxStartPos uint64, cursor *sidxCursor) bool {
 	segStart := false
 	segIdx := len(f.Segments)
 	switch {
 	case f.Sidx != nil:
-		idx := 0
-	sidxLoop:
-		for _, sx := range f.Sidxs {
-			startPos := sx.AnchorPoint
-			for _, ref := range sx.SidxRefs {
-				if ref.ReferenceType == 1 {
-					continue sidxLoop
-				}
-				if boxStartPos == startPos && idx == segIdx {
-					segStart = true
-					break sidxLoop
-				}
-				startPos += uint64(ref.ReferencedSize)
-				idx++
-			}
-		}
+		return cursor.startsAt(f.Sidxs, segIdx, boxStartPos)
 	case f.tfra != nil:
 		if len(f.tfra.Entries) > segIdx && boxStartPos == uint64(f.tfra.Entries[segIdx].MoofOffset) {
 			segStart = true
