@@ -126,3 +126,38 @@ func BenchmarkDecodeFragments(b *testing.B) {
 		}
 	})
 }
+
+// BenchmarkDecodeFileSidx decodes a synthetic sidx followed by one fragment per segment.
+func BenchmarkDecodeFileSidx(b *testing.B) {
+	sidx := &mp4.SidxBox{ReferenceID: 1, Timescale: 90000, SidxRefs: make([]mp4.SidxRef, 4000)}
+	var buf bytes.Buffer
+	sample := benchFullSamples([][]byte{make([]byte, 16)})[0]
+	for i := range sidx.SidxRefs {
+		frag, err := mp4.CreateFragment(uint32(i+1), 1)
+		if err != nil {
+			b.Fatal(err)
+		}
+		frag.AddFullSample(sample)
+		sample.DecodeTime += uint64(sample.Dur)
+		start := buf.Len()
+		if err := frag.Encode(&buf); err != nil {
+			b.Fatal(err)
+		}
+		sidx.SidxRefs[i] = mp4.SidxRef{ReferencedSize: uint32(buf.Len() - start), SubSegmentDuration: sample.Dur}
+	}
+	var file bytes.Buffer
+	if err := sidx.Encode(&file); err != nil {
+		b.Fatal(err)
+	}
+	file.Write(buf.Bytes())
+	b.ReportAllocs()
+	for b.Loop() {
+		f, err := mp4.DecodeFile(bytes.NewReader(file.Bytes()))
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(f.Segments) != len(sidx.SidxRefs) {
+			b.Fatalf("got %d segments, want %d", len(f.Segments), len(sidx.SidxRefs))
+		}
+	}
+}
