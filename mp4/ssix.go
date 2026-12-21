@@ -63,6 +63,9 @@ func DecodeSsix(hdr BoxHeader, startPos uint64, r io.Reader) (Box, error) {
 
 // DecodeSsixSR - box-specific decode
 func DecodeSsixSR(hdr BoxHeader, startPos uint64, sr bits.SliceReader) (Box, error) {
+	if hdr.Size < 16 {
+		return nil, fmt.Errorf("ssix: box is too small")
+	}
 	versionAndFlags := sr.ReadUint32()
 	version := byte(versionAndFlags >> 24)
 
@@ -70,21 +73,19 @@ func DecodeSsixSR(hdr BoxHeader, startPos uint64, sr bits.SliceReader) (Box, err
 		Version: version,
 		Flags:   versionAndFlags & flagsMask,
 	}
-	if hdr.Size < 16 {
-		return nil, fmt.Errorf("ssix: box is too small")
-	}
 	subSegmentCount := sr.ReadUint32()
 	sizeLeft := hdr.Size - 16
-	if subSegmentCount > uint32(sizeLeft/8) {
+	if uint64(subSegmentCount) > sizeLeft/4 {
 		return nil, fmt.Errorf("too many subsegments: %d", subSegmentCount)
 	}
+	sizeLeft -= uint64(subSegmentCount) * 4
 	b.SubSegments = make([]SubSegment, subSegmentCount)
 	for i := 0; i < int(subSegmentCount); i++ {
 		rangeCount := sr.ReadUint32()
-		sizeLeft -= 4
-		if rangeCount > uint32(sizeLeft/4) {
+		if uint64(rangeCount) > sizeLeft/4 {
 			return nil, fmt.Errorf("too many ranges: %d", rangeCount)
 		}
+		sizeLeft -= uint64(rangeCount) * 4
 		subSeg := SubSegment{
 			Ranges: make([]SubSegmentRange, rangeCount),
 		}
