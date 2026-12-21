@@ -138,6 +138,9 @@ func DecodeESDescriptor(sr bits.SliceReader, descSize uint32) (ESDescriptor, err
 	if err != nil {
 		return ed, err
 	}
+	if exceedsMaxNrBytes(sizeFieldSizeMinus1, size, int(descSize)) {
+		return ed, fmt.Errorf("ESDescriptor size %d exceeds descSize %d", size, descSize)
+	}
 	ed.sizeFieldSizeMinus1 = sizeFieldSizeMinus1
 	dataStart := sr.GetPos()
 	ed.EsID = sr.ReadUint16()
@@ -174,7 +177,7 @@ func DecodeESDescriptor(sr bits.SliceReader, descSize uint32) (ESDescriptor, err
 	if err != nil {
 		sr.SetPos(currPos)
 		ed.UnknownData = sr.ReadBytes(nrBytesLeft)
-		return ed, nil
+		return ed, sr.AccError()
 	}
 	ed.SLConfigDescriptor, ok = desc.(*SLConfigDescriptor)
 	if !ok {
@@ -193,7 +196,7 @@ func DecodeESDescriptor(sr bits.SliceReader, descSize uint32) (ESDescriptor, err
 		if err != nil {
 			sr.SetPos(currPos)
 			ed.UnknownData = sr.ReadBytes(nrBytesLeft)
-			return ed, nil
+			return ed, sr.AccError()
 		}
 		ed.OtherDescriptors = append(ed.OtherDescriptors, desc)
 	}
@@ -397,6 +400,9 @@ func DecodeDecoderConfigDescriptor(tag byte, sr bits.SliceReader, maxNrBytes int
 	if exceedsMaxNrBytes(sizeFieldSizeMinus1, size, maxNrBytes) {
 		return nil, fmt.Errorf("DecoderConfigDescriptor size %d exceeds maxNrBytes %d", size, maxNrBytes)
 	}
+	if size < 13 {
+		return nil, fmt.Errorf("DecoderConfigDescriptor size %d is shorter than 13 bytes", size)
+	}
 	dataStart := sr.GetPos()
 	dd.ObjectType = sr.ReadUint8()
 
@@ -409,7 +415,7 @@ func DecodeDecoderConfigDescriptor(tag byte, sr bits.SliceReader, maxNrBytes int
 	currPos := sr.GetPos()
 	nrBytesLeft := int(size) - (currPos - dataStart)
 	if nrBytesLeft == 0 {
-		return &dd, nil
+		return &dd, sr.AccError()
 	}
 	desc, err := DecodeDescriptor(sr, nrBytesLeft)
 	if err != nil {
@@ -433,11 +439,11 @@ func DecodeDecoderConfigDescriptor(tag byte, sr bits.SliceReader, maxNrBytes int
 		if err != nil {
 			sr.SetPos(currPos)
 			dd.UnknownData = sr.ReadBytes(nrBytesLeft)
-			return &dd, nil
+			return &dd, sr.AccError()
 		}
 		dd.OtherDescriptors = append(dd.OtherDescriptors, desc)
 	}
-	return &dd, nil
+	return &dd, sr.AccError()
 }
 
 func (d *DecoderConfigDescriptor) Tag() byte {
@@ -597,6 +603,9 @@ func DecodeSLConfigDescriptor(tag byte, sr bits.SliceReader, maxNrBytes int) (De
 	}
 	if exceedsMaxNrBytes(sizeFieldSizeMinus1, size, maxNrBytes) {
 		return nil, fmt.Errorf("DecodeSLConfigDescriptor size %d exceeds maxNrBytes %d", size, maxNrBytes)
+	}
+	if size < 1 {
+		return nil, fmt.Errorf("DecodeSLConfigDescriptor size %d is shorter than 1 byte", size)
 	}
 	d.sizeFieldSizeMinus1 = sizeFieldSizeMinus1
 

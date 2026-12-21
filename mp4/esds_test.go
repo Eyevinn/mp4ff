@@ -67,3 +67,49 @@ func TestDecodeEncodeEsds(t *testing.T) {
 
 	}
 }
+
+func TestDecodeEsdsInvalidDescriptorBounds(t *testing.T) {
+	t.Run("ESDescriptor size exceeds descSize", func(t *testing.T) {
+		data, err := hex.DecodeString("0340000000040d6b150001e0000285000002710006")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sr := bits.NewFixedSliceReader(data)
+		if _, err := mp4.DecodeESDescriptor(sr, uint32(len(data))); err == nil {
+			t.Error("DecodeESDescriptor succeeded with size exceeding descSize, want error")
+		}
+	})
+
+	t.Run("DecoderConfigDescriptor size shorter than 13 bytes", func(t *testing.T) {
+		data, err := hex.DecodeString("040740150000000000000000000000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sr := bits.NewFixedSliceReader(data)
+		if _, err := mp4.DecodeDescriptor(sr, len(data)); err == nil {
+			t.Error("DecodeDescriptor succeeded for DecoderConfigDescriptor size < 13, want error")
+		}
+	})
+
+	t.Run("SLConfigDescriptor size zero does not read trailing byte", func(t *testing.T) {
+		data, err := hex.DecodeString("0000002365736473000000000315000000040d6b150001e00002850000027100060099")
+		if err != nil {
+			t.Fatal(err)
+		}
+		box, err := mp4.DecodeBox(0, bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("DecodeBox failed: %v", err)
+		}
+		esds := box.(*mp4.EsdsBox)
+		if esds.SLConfigDescriptor != nil {
+			t.Errorf("expected nil SLConfigDescriptor for size-0 tag, got %+v", esds.SLConfigDescriptor)
+		}
+		var out bytes.Buffer
+		if err := esds.Encode(&out); err != nil {
+			t.Fatalf("Encode failed: %v", err)
+		}
+		if !bytes.Equal(out.Bytes(), data) {
+			t.Errorf("round-trip mismatch: got %x, want %x", out.Bytes(), data)
+		}
+	})
+}
