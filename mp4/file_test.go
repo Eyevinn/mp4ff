@@ -1492,6 +1492,73 @@ func createFragment(t *testing.T, seqNr, dur uint32, decTime uint64) *mp4.Fragme
 	return frag
 }
 
+// TestDecodeSidxBoundaries checks an index of indexes, two segments per index
+// and a fragment past the last reference. Only the first fragment of a segment
+// starts at the indexed position.
+func TestDecodeSidxBoundaries(t *testing.T) {
+	var media []byte
+	for seq := uint32(1); seq <= 9; seq++ {
+		media = append(media, encodeAll(t, preMoofFragment(t, seq, testPrft(1, 24)))...)
+	}
+	size := uint32(len(media) / 9 * 2)
+	ref := mp4.SidxRef{ReferencedSize: size, SubSegmentDuration: 2048}
+	second := &mp4.SidxBox{ReferenceID: 1, Timescale: 1024, EarliestPresentationTime: 4096,
+		FirstOffset: uint64(2 * size), SidxRefs: []mp4.SidxRef{ref, ref}}
+	first := &mp4.SidxBox{ReferenceID: 1, Timescale: 1024, FirstOffset: second.Size(), SidxRefs: []mp4.SidxRef{ref, ref}}
+	index := &mp4.SidxBox{ReferenceID: 1, Timescale: 1024, SidxRefs: []mp4.SidxRef{
+		{ReferenceType: 1, ReferencedSize: uint32(first.Size()), SubSegmentDuration: 4096},
+		{ReferenceType: 1, ReferencedSize: uint32(second.Size()), SubSegmentDuration: 4096},
+	}}
+	header := encodeAll(t, index, first, second)
+	data := slices.Concat(header, media)
+	f, err := mp4.DecodeFile(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Segments) != 4 {
+		t.Fatalf("got %d segments, want 4", len(f.Segments))
+	}
+	for i, want := range []int{2, 2, 2, 3} {
+		seg := f.Segments[i]
+		start := uint64(len(header)) + uint64(i)*uint64(size)
+		if seg.StartPos != start || len(seg.Fragments) != want {
+			t.Errorf("segment %d: start %d, fragments %d, want %d and %d", i, seg.StartPos, len(seg.Fragments), start, want)
+		}
+	}
+	if !bytes.Equal(encodeAll(t, f), data) {
+		t.Error("encoded bytes differ from input")
+	}
+}
+
+// An index reference skips the rest of its sidx, even a media reference.
+func TestMixedSidxReferences(t *testing.T) {
+	f := mp4.NewFile()
+	frag := createFragment(t, 1, 1024, 0)
+	size := frag.Size()
+	ref := mp4.SidxRef{ReferencedSize: uint32(size), SubSegmentDuration: 1024}
+	child := &mp4.SidxBox{ReferenceID: 1, Timescale: 1024, EarliestPresentationTime: 1024, SidxRefs: []mp4.SidxRef{ref, ref}}
+	parent := &mp4.SidxBox{ReferenceID: 1, Timescale: 1024, SidxRefs: []mp4.SidxRef{
+		ref, {ReferenceType: 1, ReferencedSize: uint32(child.Size()), SubSegmentDuration: 2048}, ref,
+	}}
+	parent.AnchorPoint = parent.Size()
+	child.AnchorPoint = parent.Size() + size + child.Size()
+	f.AddSidx(parent)
+	pos := parent.AnchorPoint
+	for i, fragment := range []*mp4.Fragment{frag, createFragment(t, 2, 1024, 1024), createFragment(t, 3, 1024, 2048)} {
+		if i == 1 {
+			f.AddSidx(child)
+			pos += child.Size()
+		}
+		for _, box := range fragment.Children {
+			f.AddChild(box, pos)
+			pos += box.Size()
+		}
+	}
+	if len(f.Segments) != 3 || f.Segments[1].StartPos != child.AnchorPoint {
+		t.Errorf("expected three segments with the second starting after the child index, got %d", len(f.Segments))
+	}
+}
+
 func TestGetSegmentBoundariesFromSidx(t *testing.T) {
 	file, err := os.Open("./testdata/bbb5s_aac_sidx.mp4")
 	if err != nil {
