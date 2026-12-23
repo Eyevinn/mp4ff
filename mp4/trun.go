@@ -474,6 +474,7 @@ func (t *TrunBox) GetSampleRange(startSampleNr, endSampleNr uint32) []Sample {
 // GetSampleInterval - get sample interval [startSampleNr, endSampleNr] (1-based and inclusive)
 // This includes mdat data (if not lazy), in which case only offsetInMdat is given.
 // The data is a view into the mdat data if it lies within one of DataParts or Data, and otherwise a copy.
+// It returns an error if the interval's byte offset or size does not fit in 32 bits.
 // baseDecodeTime is decodeTime in tfdt in track timescale (timescale from mfhd).
 // To fill missing individual values from tfhd and trex defaults, call AddSampleDefaultValues() before this call.
 func (t *TrunBox) GetSampleInterval(startSampleNr, endSampleNr uint32, baseDecodeTime uint64,
