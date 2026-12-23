@@ -92,24 +92,53 @@ func TestDecodeEsdsInvalidDescriptorBounds(t *testing.T) {
 	})
 
 	t.Run("SLConfigDescriptor size zero does not read trailing byte", func(t *testing.T) {
-		data, err := hex.DecodeString("0000002365736473000000000315000000040d6b150001e00002850000027100060099")
-		if err != nil {
-			t.Fatal(err)
+		cases := []struct {
+			name string
+			hex  string
+		}{
+			{
+				name: "at end of box",
+				hex:  "0000002265736473000000000314000000040d6b150001e000028500000271000600",
+			},
+			{
+				name: "followed by trailing byte",
+				hex:  "0000002365736473000000000315000000040d6b150001e00002850000027100060099",
+			},
 		}
-		box, err := mp4.DecodeBox(0, bytes.NewReader(data))
-		if err != nil {
-			t.Fatalf("DecodeBox failed: %v", err)
-		}
-		esds := box.(*mp4.EsdsBox)
-		if esds.SLConfigDescriptor != nil {
-			t.Errorf("expected nil SLConfigDescriptor for size-0 tag, got %+v", esds.SLConfigDescriptor)
-		}
-		var out bytes.Buffer
-		if err := esds.Encode(&out); err != nil {
-			t.Fatalf("Encode failed: %v", err)
-		}
-		if !bytes.Equal(out.Bytes(), data) {
-			t.Errorf("round-trip mismatch: got %x, want %x", out.Bytes(), data)
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				data, err := hex.DecodeString(tc.hex)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, decode := range []struct {
+					name string
+					fn   func([]byte) (mp4.Box, error)
+				}{
+					{"DecodeBox", func(b []byte) (mp4.Box, error) {
+						return mp4.DecodeBox(0, bytes.NewReader(b))
+					}},
+					{"DecodeBoxSR", func(b []byte) (mp4.Box, error) {
+						return mp4.DecodeBoxSR(0, bits.NewFixedSliceReader(b))
+					}},
+				} {
+					box, err := decode.fn(data)
+					if err != nil {
+						t.Fatalf("%s failed: %v", decode.name, err)
+					}
+					esds := box.(*mp4.EsdsBox)
+					if esds.SLConfigDescriptor != nil {
+						t.Errorf("%s: expected nil SLConfigDescriptor for size-0 tag, got %+v", decode.name, esds.SLConfigDescriptor)
+					}
+					var out bytes.Buffer
+					if err := esds.Encode(&out); err != nil {
+						t.Fatalf("%s Encode failed: %v", decode.name, err)
+					}
+					if !bytes.Equal(out.Bytes(), data) {
+						t.Errorf("%s round-trip mismatch: got %x, want %x", decode.name, out.Bytes(), data)
+					}
+				}
+			})
 		}
 	})
 }

@@ -1,4 +1,4 @@
 ### Fixed
 
-- `DecodeESDescriptor`, `DecodeDecoderConfigDescriptor`, and `DecodeSLConfigDescriptor` reject descriptor sizes outside
-  their declared bounds and propagate slice reader errors on unknown-data fallbacks
+- `esds` boxes with an empty SLConfigDescriptor decode and are written back unchanged, and
+  `DecodeESDescriptor` returns an error if the descriptor size exceeds `descSize`
