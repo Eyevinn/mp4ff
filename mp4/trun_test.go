@@ -1,6 +1,7 @@
 package mp4_test
 
 import (
+	"math"
 	"testing"
 
 	"github.com/Eyevinn/mp4ff/mp4"
@@ -123,6 +124,30 @@ func TestGetSampleInterval(t *testing.T) {
 		}
 		if diff := deep.Equal(gotSItvl, tc.wantedSItvl); diff != nil {
 			t.Errorf("case %d: %s", i, diff)
+		}
+	}
+}
+
+func TestGetSampleIntervalByteLimits(t *testing.T) {
+	trun := mp4.CreateTrun(0)
+	trun.AddSamples([]mp4.Sample{{Size: math.MaxUint32}, {Size: 1}, {Size: 1}})
+
+	si, err := trun.GetSampleInterval(1, 1, 0, nil, 1)
+	if err != nil || si.OffsetInMdat != 1 || si.Size != math.MaxUint32 {
+		t.Errorf("sample 1: got %+v, %v", si, err)
+	}
+	si, err = trun.GetSampleInterval(2, 2, 0, nil, 0)
+	if err != nil || si.OffsetInMdat != math.MaxUint32 || si.Size != 1 {
+		t.Errorf("sample 2: got %+v, %v", si, err)
+	}
+	for _, tc := range []struct{ start, end, offset uint32 }{
+		{1, 2, 0}, // Size of 2^32 bytes
+		{3, 3, 0}, // Offset of 2^32 bytes from preceding samples
+		{2, 2, 1}, // Offset of 2^32 bytes including the trun offset
+	} {
+		si, err := trun.GetSampleInterval(tc.start, tc.end, 10, nil, tc.offset)
+		if err == nil || deep.Equal(si, mp4.SampleInterval{}) != nil {
+			t.Errorf("%+v: got %+v, %v, want empty interval and error", tc, si, err)
 		}
 	}
 }

@@ -3,6 +3,7 @@ package mp4
 import (
 	"fmt"
 	"io"
+	"math"
 	"slices"
 
 	"github.com/Eyevinn/mp4ff/bits"
@@ -473,6 +474,7 @@ func (t *TrunBox) GetSampleRange(startSampleNr, endSampleNr uint32) []Sample {
 // GetSampleInterval - get sample interval [startSampleNr, endSampleNr] (1-based and inclusive)
 // This includes mdat data (if not lazy), in which case only offsetInMdat is given.
 // The data is a view into the mdat data if it lies within one of DataParts or Data, and otherwise a copy.
+// It returns an error if the interval's byte offset or size does not fit in 32 bits.
 // baseDecodeTime is decodeTime in tfdt in track timescale (timescale from mfhd).
 // To fill missing individual values from tfhd and trex defaults, call AddSampleDefaultValues() before this call.
 func (t *TrunBox) GetSampleInterval(startSampleNr, endSampleNr uint32, baseDecodeTime uint64,
@@ -486,27 +488,31 @@ func (t *TrunBox) GetSampleInterval(startSampleNr, endSampleNr uint32, baseDecod
 		return si, fmt.Errorf("endSampleNr=%d is greater than nr samples %d", endSampleNr, nrSamples)
 	}
 	decTime := baseDecodeTime
-	var size uint32
+	offset := uint64(offsetInMdat)
+	var size uint64
 	for i, s := range t.Samples {
 		sampleNr := uint32(i + 1)
 		if sampleNr == startSampleNr {
 			si.FirstDecodeTime = decTime
 		}
 		if sampleNr >= startSampleNr {
-			size += s.Size
+			size += uint64(s.Size)
 			if sampleNr == endSampleNr {
 				break
 			}
 			continue
 		}
 		decTime += uint64(s.Dur)
-		offsetInMdat += s.Size
+		offset += uint64(s.Size)
+	}
+	if offset > math.MaxUint32 || size > math.MaxUint32 {
+		return SampleInterval{}, fmt.Errorf("sample interval offset %d or size %d does not fit in 32 bits", offset, size)
 	}
 	si.Samples = t.Samples[startSampleNr-1 : endSampleNr]
-	si.OffsetInMdat = offsetInMdat
-	si.Size = size
+	si.OffsetInMdat = uint32(offset)
+	si.Size = uint32(size)
 	if mdat != nil && !mdat.IsLazy() {
-		data, err := mdat.payloadData(uint64(si.OffsetInMdat), uint64(si.Size))
+		data, err := mdat.payloadData(offset, size)
 		if err != nil {
 			return SampleInterval{}, fmt.Errorf("sample interval: %w", err)
 		}
