@@ -8,7 +8,7 @@ import (
 )
 
 /*
-Definition according to ISO/IEC 14496-12 Section 8.16.4.2
+Definition according to ISO/IEC 14496-12 Section 8.14.4
 aligned(8) class SubsegmentIndexBox extends FullBox('ssix', 0, 0) {
   unsigned int(32) subsegment_count;
   for(i=1; i <= subsegment_count; i++){
@@ -21,14 +21,14 @@ aligned(8) class SubsegmentIndexBox extends FullBox('ssix', 0, 0) {
 }
 */
 
-// SsixBox - Subsegment Index Box according to ISO/IEC 14496-12 Section 8.16.4.2
+// SsixBox - Subsegment Index Box according to ISO/IEC 14496-12 Section 8.14.4
 type SsixBox struct {
 	Version     byte
 	Flags       uint32
 	SubSegments []SubSegment
 }
 
-// SubSegment - subsegment data for SsixBox
+// SubSegment - subsegment data for SsixBox. There shall be at least two ranges.
 type SubSegment struct {
 	Ranges []SubSegmentRange
 }
@@ -46,7 +46,7 @@ func (s SubSegmentRange) RangeSize() uint32 {
 	return uint32(s & 0x00ffffff)
 }
 
-// NewSubSegmentRange - create new SubSegmentRange
+// NewSubSegmentRange - create new SubSegmentRange. The rangeSize must be less than 2^24.
 func NewSubSegmentRange(level uint8, rangeSize uint32) SubSegmentRange {
 	return SubSegmentRange(uint32(level)<<24 | rangeSize)
 }
@@ -63,6 +63,9 @@ func DecodeSsix(hdr BoxHeader, startPos uint64, r io.Reader) (Box, error) {
 
 // DecodeSsixSR - box-specific decode
 func DecodeSsixSR(hdr BoxHeader, startPos uint64, sr bits.SliceReader) (Box, error) {
+	if hdr.Size < 16 {
+		return nil, fmt.Errorf("ssix: box is too small")
+	}
 	versionAndFlags := sr.ReadUint32()
 	version := byte(versionAndFlags >> 24)
 
@@ -70,21 +73,23 @@ func DecodeSsixSR(hdr BoxHeader, startPos uint64, sr bits.SliceReader) (Box, err
 		Version: version,
 		Flags:   versionAndFlags & flagsMask,
 	}
-	if hdr.Size < 16 {
-		return nil, fmt.Errorf("ssix: box is too small")
-	}
 	subSegmentCount := sr.ReadUint32()
 	sizeLeft := hdr.Size - 16
-	if subSegmentCount > uint32(sizeLeft/8) {
+	// A subsegment has a range count and at least two ranges, 4 bytes each.
+	if uint64(subSegmentCount) > sizeLeft/12 {
 		return nil, fmt.Errorf("too many subsegments: %d", subSegmentCount)
 	}
+	sizeLeft -= 4 * uint64(subSegmentCount) // All range counts
 	b.SubSegments = make([]SubSegment, subSegmentCount)
 	for i := 0; i < int(subSegmentCount); i++ {
 		rangeCount := sr.ReadUint32()
-		sizeLeft -= 4
-		if rangeCount > uint32(sizeLeft/4) {
+		if rangeCount < 2 {
+			return nil, fmt.Errorf("too few ranges: %d", rangeCount)
+		}
+		if uint64(rangeCount) > sizeLeft/4 {
 			return nil, fmt.Errorf("too many ranges: %d", rangeCount)
 		}
+		sizeLeft -= 4 * uint64(rangeCount)
 		subSeg := SubSegment{
 			Ranges: make([]SubSegmentRange, rangeCount),
 		}

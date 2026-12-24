@@ -3,6 +3,20 @@
 Contributions are welcome, as issues and as pull requests against the `master` branch.
 Coding agents follow these conventions too, with the additions in [AGENTS.md](AGENTS.md).
 
+## What to contribute
+
+Changes in behaviour should have a basis outside mp4ff:
+
+- Cite the clause of the specification that the change follows. Input that the specification forbids
+  should give an error. Supporting it needs real files, or a widely used tool that writes them.
+- Say how other main implementations, such as GPAC, FFmpeg, Shaka Packager or Bento4, handle the
+  same case when the specification is unclear or the change departs from it.
+- Describe the real use case. That mp4ff can write something is not a reason to decode it.
+- Keep the code and tests in proportion to the problem.
+
+This applies to all pull requests, and in particular to those made by coding agents. Pull requests
+without such a basis may be closed without a detailed review.
+
 ## Setting up
 
 The module needs Go 1.24 or later. Build, test and lint with
