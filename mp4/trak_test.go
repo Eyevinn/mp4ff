@@ -271,3 +271,26 @@ func setDataEntries(trak *mp4.TrakBox, entries ...mp4.Box) {
 	}
 	trak.Mdia.Minf.Dinf.Dref = dref
 }
+
+// TestGetSampleDataDurations checks the durations of all sample intervals for stts
+// entries of different lengths, including samples that no entry covers.
+func TestGetSampleDataDurations(t *testing.T) {
+	stts := &mp4.SttsBox{SampleCount: []uint32{1, 3, 0, 2, 1}, SampleTimeDelta: []uint32{10, 20, 30, 40, 50}}
+	stbl := mp4.NewStblBox()
+	stbl.AddChild(stts)
+	stbl.AddChild(&mp4.StszBox{SampleUniformSize: 100, SampleNumber: 9})
+	trak := &mp4.TrakBox{Mdia: &mp4.MdiaBox{Minf: &mp4.MinfBox{Stbl: stbl}}}
+	for start := uint32(1); start <= 9; start++ {
+		for end := start; end <= 9; end++ {
+			samples, err := trak.GetSampleData(start, end)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, s := range samples {
+				if want := stts.GetDur(start + uint32(i)); s.Dur != want {
+					t.Errorf("samples %d-%d: got duration %d for sample %d, want %d", start, end, s.Dur, start+uint32(i), want)
+				}
+			}
+		}
+	}
+}

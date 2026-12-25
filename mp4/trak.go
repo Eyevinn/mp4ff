@@ -176,14 +176,23 @@ func (t *TrakBox) GetSampleData(startSampleNr, endSampleNr uint32) ([]Sample, er
 	stss := stbl.Stss
 	sdtp := stbl.Sdtp
 
+	// The stts entries before entryNr cover the samples up to lastCovered.
+	// Samples after all entries get the last duration, as in SttsBox.GetDur.
+	var dur uint32
+	entryNr, lastCovered := 0, uint64(0)
 	for nr := startSampleNr; nr <= endSampleNr; nr++ {
+		for uint64(nr) > lastCovered && entryNr < len(stts.SampleCount) {
+			dur = stts.SampleTimeDelta[entryNr]
+			lastCovered += uint64(stts.SampleCount[entryNr])
+			entryNr++
+		}
 		var cto int32
 		if ctts != nil {
 			cto = ctts.GetCompositionTimeOffset(nr)
 		}
 		samples[nr-startSampleNr] = Sample{
 			Flags:                 createSampleFlagsFromProgressiveBoxes(stss, sdtp, nr),
-			Dur:                   stts.GetDur(nr),
+			Dur:                   dur,
 			Size:                  stbl.Stsz.GetSampleSize(int(nr)),
 			CompositionTimeOffset: cto,
 		}
