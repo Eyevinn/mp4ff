@@ -1,6 +1,7 @@
 package mp4
 
 import (
+	"fmt"
 	"io"
 
 	"github.com/Eyevinn/mp4ff/bits"
@@ -32,6 +33,10 @@ func DecodeDops(hdr BoxHeader, startPos uint64, r io.Reader) (Box, error) {
 
 // DecodeDopsSR - box-specific decode
 func DecodeDopsSR(hdr BoxHeader, startPos uint64, sr bits.SliceReader) (Box, error) {
+	payloadLen := hdr.payloadLen()
+	if payloadLen < 11 {
+		return nil, fmt.Errorf("dOps: payload of %d bytes is shorter than minimum 11 bytes", payloadLen)
+	}
 	d := &DopsBox{}
 	d.Version = sr.ReadUint8()
 	d.OutputChannelCount = sr.ReadUint8()
@@ -39,6 +44,14 @@ func DecodeDopsSR(hdr BoxHeader, startPos uint64, sr bits.SliceReader) (Box, err
 	d.InputSampleRate = sr.ReadUint32()
 	d.OutputGain = sr.ReadInt16()
 	d.ChannelMappingFamily = sr.ReadUint8()
+
+	expectedLen := 11
+	if d.ChannelMappingFamily != 0 {
+		expectedLen += 2 + int(d.OutputChannelCount)
+	}
+	if payloadLen != expectedLen {
+		return nil, fmt.Errorf("dOps: payload length %d does not match expected %d bytes", payloadLen, expectedLen)
+	}
 
 	if d.ChannelMappingFamily != 0 {
 		d.StreamCount = sr.ReadUint8()

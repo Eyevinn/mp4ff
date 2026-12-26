@@ -1,6 +1,8 @@
 package mp4_test
 
 import (
+	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"testing"
 
@@ -166,6 +168,55 @@ func TestDOpsSize(t *testing.T) {
 			size := test.dops.Size()
 			if size != test.expectedSize {
 				t.Errorf("got size %d instead of %d", size, test.expectedSize)
+			}
+		})
+	}
+}
+
+func TestDOpsDecodePayloadBounds(t *testing.T) {
+	makePacket := func(payload []byte) []byte {
+		var buf bytes.Buffer
+		_ = binary.Write(&buf, binary.BigEndian, uint32(8+len(payload)))
+		buf.WriteString("dOps")
+		buf.Write(payload)
+		// Append a trailing free box so DecodeBoxSR would over-read if bounds are not checked.
+		_ = binary.Write(&buf, binary.BigEndian, uint32(16))
+		buf.WriteString("free")
+		buf.Write(make([]byte, 8))
+		return buf.Bytes()
+	}
+
+	cases := []struct {
+		name    string
+		payload []byte
+	}{
+		{
+			name:    "shorter than fixed header",
+			payload: []byte{0, 2, 0x01, 0x38, 0x00, 0x00, 0xbb, 0x80, 0, 0},
+		},
+		{
+			name:    "trailing bytes with mapping family 0",
+			payload: []byte{0, 2, 0x01, 0x38, 0x00, 0x00, 0xbb, 0x80, 0, 0, 0, 0xff},
+		},
+		{
+			name:    "truncated mapping table with mapping family 1",
+			payload: []byte{0, 6, 0x01, 0x38, 0x00, 0x00, 0xbb, 0x80, 0, 0, 1, 4, 2, 0, 4, 1, 2, 3},
+		},
+		{
+			name:    "extra bytes after mapping table with mapping family 1",
+			payload: []byte{0, 2, 0x01, 0x38, 0x00, 0x00, 0xbb, 0x80, 0, 0, 1, 1, 1, 0, 1, 0xff},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := makePacket(tc.payload)
+			if _, err := mp4.DecodeBox(0, bytes.NewReader(raw)); err == nil {
+				t.Fatalf("DecodeBox: expected error for %s", tc.name)
+			}
+			sr := bits.NewFixedSliceReader(raw)
+			if _, err := mp4.DecodeBoxSR(0, sr); err == nil {
+				t.Fatalf("DecodeBoxSR: expected error for %s", tc.name)
 			}
 		})
 	}
