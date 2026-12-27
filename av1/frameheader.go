@@ -121,8 +121,12 @@ func (d *FrameHeaderDecoder) ParseFrameHeader(temporalID, spatialID byte, payloa
 		fh.ShowExistingFrame = r.ReadFlag()
 		if fh.ShowExistingFrame {
 			// A repeat of an already decoded frame carries no tile data.
+			frameToShow := int(r.Read(3)) // frame_to_show_map_idx
 			if err := r.AccError(); err != nil {
 				return nil, fmt.Errorf("av1 frame header: %w", err)
+			}
+			if d.refValid[frameToShow] && d.refFrameType[frameToShow] == FrameTypeKey {
+				d.refreshAllRefs(frameToShow)
 			}
 			return fh, nil
 		}
@@ -307,6 +311,22 @@ func (d *FrameHeaderDecoder) ParseFrameHeader(temporalID, spatialID byte, payloa
 	}
 	d.lastFrameHeader = fh
 	return fh, nil
+}
+
+// refreshAllRefs copies reference slot src to all other slots. Showing an existing key frame does
+// this, since it sets refresh_frame_flags to allFrames (spec 5.9.2 and 7.20).
+func (d *FrameHeaderDecoder) refreshAllRefs(src int) {
+	for i := 0; i < numRefFrames; i++ {
+		d.refValid[i] = d.refValid[src]
+		d.refFrameType[i] = d.refFrameType[src]
+		d.refUpscaledWidth[i] = d.refUpscaledWidth[src]
+		d.refFrameWidth[i] = d.refFrameWidth[src]
+		d.refFrameHeight[i] = d.refFrameHeight[src]
+		d.refRenderWidth[i] = d.refRenderWidth[src]
+		d.refRenderHeight[i] = d.refRenderHeight[src]
+		d.refOrderHint[i] = d.refOrderHint[src]
+		d.refFrameID[i] = d.refFrameID[src]
+	}
 }
 
 // parseHeaderTail parses uncompressed_header() from quantization_params() to the end

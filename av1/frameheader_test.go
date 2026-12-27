@@ -22,6 +22,40 @@ func TestParseFrameHeaderShowExisting(t *testing.T) {
 	}
 }
 
+// TestShowExistingKeyFrameRefreshesRefs checks that showing an existing key frame refreshes all
+// reference slots. Whether the last frame header has skip_mode_present depends on the order hints of
+// the slots. The headers are from aomenc --enable-fwd-kf=1 --fwd-kf-dist=16.
+func TestShowExistingKeyFrameRefreshesRefs(t *testing.T) {
+	seq, err := ParseSequenceHeader(mustHex(t, "0000000cc4ff6736be6010"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := NewFrameHeaderDecoder(seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		desc            string
+		header          string
+		wantHeaderBytes int
+	}{
+		{"hidden key frame in slot 1", "01200109260c18634c148405d741c0", 15},
+		{"show existing slot 1", "98", 0},
+		{"hidden inter frame in slot 2", "01280109280c1863cf14dd70400100", 15},
+		{"inter frame with skip_mode_present", "3241e400108c834b400618f3c5175c078000", 18},
+	}
+	for _, c := range cases {
+		payload := append(mustHex(t, c.header), 0xff) // one byte of tile data
+		fh, err := dec.ParseFrameHeader(0, 0, payload)
+		if err != nil {
+			t.Fatalf("%s: %v", c.desc, err)
+		}
+		if fh.HeaderBytes != c.wantHeaderBytes {
+			t.Errorf("%s: got %d header bytes, want %d", c.desc, fh.HeaderBytes, c.wantHeaderBytes)
+		}
+	}
+}
+
 func TestNewFrameHeaderDecoderErrors(t *testing.T) {
 	if _, err := NewFrameHeaderDecoder(nil); err == nil {
 		t.Error("expected error for nil sequence header")
