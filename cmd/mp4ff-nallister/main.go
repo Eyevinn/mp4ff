@@ -144,6 +144,9 @@ func run(args []string, stdout io.Writer) error {
 			if err != nil {
 				return fmt.Errorf("printing error: %w", err)
 			}
+			if i+1 == o.maxNrSamples {
+				break
+			}
 		}
 		return nil
 	}
