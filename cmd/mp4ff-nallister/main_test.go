@@ -28,6 +28,8 @@ func TestOptions(t *testing.T) {
 		{desc: "annexB, non-existing file", args: []string{appName, "-annexb", "none.264"}, expectedErr: true},
 		{desc: "annexBH264", args: []string{appName, "-annexb", "-ps", "testdata/4pics.264"},
 			goldenOut: "testdata/golden_4pics_h264.txt", expectedErr: false},
+		{desc: "annexBH264 max samples", args: []string{appName, "-annexb", "-ps", "-m", "2", "testdata/4pics.264"},
+			goldenOut: "testdata/golden_2pics_h264.txt", expectedErr: false},
 		{desc: "annexBBadCodec", args: []string{appName, "-annexb", "-c", "av1", "testdata/4pics.264"},
 			expectedErr: true, errContains: `unsupported codec "av1"`},
 		{desc: "annexBH264 alias", args: []string{appName, "-annexb", "-ps", "-c", "h264", "testdata/4pics.264"},
