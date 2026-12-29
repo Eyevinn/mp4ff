@@ -235,3 +235,82 @@ func writeWithFreeBox(t *testing.T, inPath, boxType string) string {
 	}
 	return outPath
 }
+
+// TestFragmentedInBandSPS checks that a fragmented file with the SPS only in the first sample gives
+// the same pic_timing messages as the Annex B stream it is made from, with and without an init segment.
+func TestFragmentedInBandSPS(t *testing.T) {
+	const annexBFile = "testdata/4pics.264"
+	data, err := os.ReadFile(annexBFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nalus, err := avc.GetNalusFromSample(avc.ConvertByteStreamToNaluSample(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames, err := findAnnexBFrames(nalus, "avc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	init := mp4.CreateEmptyInit()
+	trak := init.AddEmptyTrack(90000, "video", "und")
+	sps, pps := avc.GetParameterSetsFromByteStream(data)
+	if err := trak.SetAVCDescriptor("avc3", sps, pps, false); err != nil {
+		t.Fatal(err)
+	}
+	seg := mp4.NewMediaSegment()
+	frag, err := mp4.CreateFragment(1, trak.Tkhd.TrackID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seg.AddFragment(frag)
+	for i, frame := range frames {
+		var sample []byte
+		for _, nalu := range frame {
+			sample = binary.BigEndian.AppendUint32(sample, uint32(len(nalu)))
+			sample = append(sample, nalu...)
+		}
+		frag.AddFullSample(mp4.FullSample{
+			Sample:     mp4.NewSample(mp4.NonSyncSampleFlags, 1800, uint32(len(sample)), 0),
+			DecodeTime: uint64(i) * 1800,
+			Data:       sample,
+		})
+	}
+	picTimings := func(args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := run(append([]string{appName, "-sei", "1"}, args...), &out); err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		for _, line := range strings.Split(out.String(), "\n") {
+			if strings.Contains(line, "SEIPicTimingType") {
+				lines = append(lines, line)
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+	want := picTimings("-annexb", annexBFile)
+	if nr := strings.Count(want, "cpbRemovalDelay="); nr != len(frames) {
+		t.Fatalf("got %d pic_timing messages with delays from Annex B, want %d", nr, len(frames))
+	}
+
+	for _, withInit := range []bool{true, false} {
+		var buf bytes.Buffer
+		if withInit {
+			if err := init.Encode(&buf); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := seg.Encode(&buf); err != nil {
+			t.Fatal(err)
+		}
+		inFile := filepath.Join(t.TempDir(), "frag.mp4")
+		if err := os.WriteFile(inFile, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := picTimings(inFile); got != want {
+			t.Errorf("init %t: got\n%s\nwant\n%s", withInit, got, want)
+		}
+	}
+}

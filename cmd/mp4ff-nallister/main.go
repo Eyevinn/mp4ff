@@ -354,6 +354,16 @@ func parseFragmentedMp4(w io.Writer, f *mp4.File, maxNrSamples int, codec string
 		}
 		switch codec {
 		case "avc", "h.264", "h264":
+			if avcSPS == nil {
+				for _, nalu := range nalus {
+					if avc.GetNaluType(nalu[0]) == avc.NALU_SPS {
+						avcSPS, err = avc.ParseSPSNALUnit(nalu, true)
+						if err != nil {
+							return fmt.Errorf("error parsing SPS: %w", err)
+						}
+					}
+				}
+			}
 			err = printAVCNalus(w, avcSPS, nalus, i+1, s.PresentationTime()+editListOffset, seiLevel, parameterSets, nrRaw)
 		case "hevc", "h.265", "h265":
 			err = printHEVCNalus(w, nalus, i+1, s.PresentationTime()+editListOffset, seiLevel, parameterSets, nrRaw)
