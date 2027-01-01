@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -234,4 +237,150 @@ func writeWithFreeBox(t *testing.T, inPath, boxType string) string {
 		t.Fatal(err)
 	}
 	return outPath
+}
+
+// TestInBandSPS checks that pic_timing messages are decoded with the most recent SPS in the samples,
+// for Annex B, progressive and fragmented input.
+func TestInBandSPS(t *testing.T) {
+	fourPics, err := os.ReadFile("testdata/4pics.264")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first two pictures of two x264 streams with cpb_removal_delay lengths 8 and 13, with cut slices.
+	const newSPSHex = "000000010910" +
+		"000000016764000dacb202833f3e022000000300200000064c04003d08000f425239807c50a920" +
+		"0000000168ebc3cb22c0" + "0000000106010300000880" + "0000000165888419" +
+		"000000010930" + "0000000106010302000880" + "00000001419a3b11" +
+		"000000010910" +
+		"0000000167640015acb202833f3e022000000300200000064c080005b8d8000b71b498601f162e48" +
+		"0000000168ebc3cb22c0" + "00000001060104000003004080" + "0000000165888419" +
+		"000000010930" + "000000010601040010004080" + "00000001419a3b11"
+	newSPS, err := hex.DecodeString(newSPSHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		desc       string
+		annexB     []byte
+		wantDelays string // cpb_removal_delay/dpb_output_delay of each picture
+	}{
+		{desc: "one SPS", annexB: fourPics, wantDelays: "300/0 2/0 4/0 6/0"},
+		{desc: "new SPS", annexB: newSPS, wantDelays: "0/0 2/0 0/0 2/0"},
+	}
+	for _, c := range cases {
+		t.Run(c.desc, func(t *testing.T) {
+			want := picTimings(t, c.annexB, "-annexb")
+			var delays []string
+			for _, m := range delaysRegexp.FindAllStringSubmatch(want, -1) {
+				delays = append(delays, m[1]+"/"+m[2])
+			}
+			if got := strings.Join(delays, " "); got != c.wantDelays {
+				t.Errorf("Annex B: got delays %s, want %s", got, c.wantDelays)
+			}
+			progressive, init, segment := makeMp4(t, c.annexB)
+			for _, in := range []struct {
+				desc string
+				data []byte
+			}{
+				{"progressive", progressive},
+				{"fragmented", append(init, segment...)},
+				{"fragmented without init", segment},
+			} {
+				if got := picTimings(t, in.data); got != want {
+					t.Errorf("%s: got\n%s\nwant\n%s", in.desc, got, want)
+				}
+			}
+		})
+	}
+}
+
+var delaysRegexp = regexp.MustCompile(`cpbRemovalDelay=(\d+), dpbOutputDelay=(\d+)`)
+
+// picTimings returns the pic_timing lines that mp4ff-nallister prints for a file with the given data.
+func picTimings(t *testing.T, data []byte, args ...string) string {
+	t.Helper()
+	inFile := filepath.Join(t.TempDir(), "in")
+	if err := os.WriteFile(inFile, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run(append(append([]string{appName, "-sei", "1"}, args...), inFile), &out); err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.Contains(line, "SEIPicTimingType") {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// makeMp4 returns the AVC pictures of an Annex B stream as a progressive file, and as an init and a media segment,
+// with the parameter sets only in the samples.
+func makeMp4(t *testing.T, annexB []byte) (progressive, init, segment []byte) {
+	t.Helper()
+	sps, pps := avc.GetParameterSetsFromByteStream(annexB)
+	nalus, err := avc.GetNalusFromSample(avc.ConvertByteStreamToNaluSample(annexB)) // May change annexB
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames, err := findAnnexBFrames(nalus, "avc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	initSeg := mp4.CreateEmptyInit()
+	trak := initSeg.AddEmptyTrack(90000, "video", "und")
+	if err := trak.SetAVCDescriptor("avc3", sps, pps, false); err != nil {
+		t.Fatal(err)
+	}
+	encode := func(boxes ...interface{ Encode(io.Writer) error }) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		for _, box := range boxes {
+			if err := box.Encode(&buf); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return buf.Bytes()
+	}
+	init = encode(initSeg)
+
+	const dur = 1800
+	seg := mp4.NewMediaSegment()
+	frag, err := mp4.CreateFragment(1, trak.Tkhd.TrackID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seg.AddFragment(frag)
+	mdat := &mp4.MdatBox{}
+	stbl := trak.Mdia.Minf.Stbl
+	for i, frame := range frames {
+		var sample []byte
+		for _, nalu := range frame {
+			sample = binary.BigEndian.AppendUint32(sample, uint32(len(nalu)))
+			sample = append(sample, nalu...)
+		}
+		frag.AddFullSample(mp4.FullSample{
+			Sample:     mp4.NewSample(mp4.NonSyncSampleFlags, dur, uint32(len(sample)), 0),
+			DecodeTime: uint64(i) * dur,
+			Data:       sample,
+		})
+		mdat.AddSampleData(sample)
+		stbl.Stsz.SampleSize = append(stbl.Stsz.SampleSize, uint32(len(sample)))
+	}
+	segment = encode(seg)
+
+	// All samples are in one chunk at the start of an mdat box that comes before the moov box.
+	nrSamples := uint32(len(frames))
+	stbl.Stsz.SampleNumber = nrSamples
+	stbl.Stts.SampleCount, stbl.Stts.SampleTimeDelta = []uint32{nrSamples}, []uint32{dur}
+	if err := stbl.Stsc.AddEntry(1, nrSamples, 1); err != nil {
+		t.Fatal(err)
+	}
+	stbl.Stco.ChunkOffset = []uint32{uint32(initSeg.Ftyp.Size() + mdat.HeaderSize())}
+	moov := mp4.NewMoovBox()
+	moov.AddChild(initSeg.Moov.Mvhd)
+	moov.AddChild(trak)
+	return encode(initSeg.Ftyp, mdat, moov), init, segment
 }

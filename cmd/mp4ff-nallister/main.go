@@ -123,17 +123,7 @@ func run(args []string, stdout io.Writer) error {
 		for i, frame := range frames {
 			switch o.codec {
 			case "avc":
-				if avcSPS == nil {
-					for _, nalu := range frame {
-						if avc.GetNaluType(nalu[0]) == avc.NALU_SPS {
-							avcSPS, err = avc.ParseSPSNALUnit(nalu, true)
-							if err != nil {
-								return fmt.Errorf("error parsing SPS: %w", err)
-							}
-						}
-					}
-				}
-				err = printAVCNalus(stdout, avcSPS, frame, i+1, 0, o.seiLevel, o.printPsHex, o.printRaw)
+				avcSPS, err = printAVCNalus(stdout, avcSPS, frame, i+1, 0, o.seiLevel, o.printPsHex, o.printRaw)
 			case "hevc":
 				err = printHEVCNalus(stdout, frame, i+1, 0, o.seiLevel, o.printPsHex, o.printRaw)
 			case "vvc":
@@ -218,17 +208,7 @@ func parseProgressiveMp4(w io.Writer, f *mp4.File, maxNrSamples int, codec strin
 		}
 		switch codec {
 		case "avc", "h.264", "h264":
-			if avcSPS == nil {
-				for _, nalu := range nalus {
-					if avc.GetNaluType(nalu[0]) == avc.NALU_SPS {
-						avcSPS, err = avc.ParseSPSNALUnit(nalu, true)
-						if err != nil {
-							return fmt.Errorf("error parsing SPS: %s", err)
-						}
-					}
-				}
-			}
-			err = printAVCNalus(w, avcSPS, nalus, sampleNr, int64(decTime)+cto, seiLevel, parameterSets, nrRaw)
+			avcSPS, err = printAVCNalus(w, avcSPS, nalus, sampleNr, int64(decTime)+cto, seiLevel, parameterSets, nrRaw)
 		case "hevc", "h.265", "h265":
 			err = printHEVCNalus(w, nalus, sampleNr, int64(decTime)+cto, seiLevel, parameterSets, nrRaw)
 		case "vvc", "h.266", "h266":
@@ -354,7 +334,7 @@ func parseFragmentedMp4(w io.Writer, f *mp4.File, maxNrSamples int, codec string
 		}
 		switch codec {
 		case "avc", "h.264", "h264":
-			err = printAVCNalus(w, avcSPS, nalus, i+1, s.PresentationTime()+editListOffset, seiLevel, parameterSets, nrRaw)
+			avcSPS, err = printAVCNalus(w, avcSPS, nalus, i+1, s.PresentationTime()+editListOffset, seiLevel, parameterSets, nrRaw)
 		case "hevc", "h.265", "h265":
 			err = printHEVCNalus(w, nalus, i+1, s.PresentationTime()+editListOffset, seiLevel, parameterSets, nrRaw)
 		case "vvc", "h.266", "h266":
@@ -394,7 +374,10 @@ func getVideoListOffset(moov *mp4.MoovBox, videoTrak *mp4.TrakBox) (int64, error
 	return editListOffset, nil
 }
 
-func printAVCNalus(w io.Writer, avcSPS *avc.SPS, nalus [][]byte, nr int, pts int64, seiLevel int, parameterSets bool, nrRaw int) error {
+// printAVCNalus prints the NAL units of a sample. Its SEI messages are decoded with the last SPS in the sample,
+// or with avcSPS if there is none. The SPS used is returned, for the next sample.
+func printAVCNalus(w io.Writer, avcSPS *avc.SPS, nalus [][]byte, nr int, pts int64, seiLevel int, parameterSets bool,
+	nrRaw int) (*avc.SPS, error) {
 	msg := ""
 	var seiNALUs [][]byte
 	totLen := 0
@@ -410,7 +393,7 @@ func printAVCNalus(w io.Writer, avcSPS *avc.SPS, nalus [][]byte, nr int, pts int
 		case avc.NALU_SPS:
 			avcSPS, err = avc.ParseSPSNALUnit(nalu, true)
 			if err != nil {
-				return fmt.Errorf("error parsing SPS: %s", err)
+				return nil, fmt.Errorf("error parsing SPS: %s", err)
 			}
 		case avc.NALU_NON_IDR, avc.NALU_IDR:
 			sliceType, err := avc.GetSliceTypeFromNALU(nalu)
@@ -442,7 +425,7 @@ func printAVCNalus(w io.Writer, avcSPS *avc.SPS, nalus [][]byte, nr int, pts int
 			}
 		}
 	}
-	return nil
+	return avcSPS, nil
 }
 
 func printHEVCNalus(w io.Writer, nalus [][]byte, nr int, pts int64, seiLevel int, parameterSets bool, nrRaw int) error {
