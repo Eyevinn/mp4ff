@@ -70,6 +70,12 @@ func TestIsRAPSample(t *testing.T) {
 	if isRAP, err := IsRAPSample(inter, &SequenceHeader{}); err != nil || isRAP {
 		t.Errorf("expected non-RAP, got %v (err %v)", isRAP, err)
 	}
+
+	// Temporal unit with a key frame that is not shown (payload 0x00) and a shown inter frame.
+	delayed, _ := hex.DecodeString("1200" + "320100" + "320130")
+	if isRAP, err := IsRAPSample(delayed, &SequenceHeader{}); err != nil || isRAP {
+		t.Errorf("expected non-RAP for a key frame that is not shown, got %v (err %v)", isRAP, err)
+	}
 }
 
 // TestIsRAPSampleFateVectors checks that the first sample of every AV1 IVF test vector in

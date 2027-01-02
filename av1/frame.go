@@ -74,8 +74,10 @@ func ParseFrameHeaderStart(payload []byte, sh *SequenceHeader) (FrameInfo, error
 }
 
 // IsRAPSample reports whether an AV1 sample (a temporal unit of concatenated OBUs) is a
-// random-access point, i.e. it contains a key frame. A key frame resets all reference
-// state, so any sample carrying one can start decoding.
+// random-access point, i.e. it contains a key frame with show_frame equal to 1. Such a frame
+// resets all reference state, so any sample carrying one can start decoding. A key frame with
+// show_frame equal to 0 is a delayed random-access point, which cannot be signaled as a sync
+// sample (AV1 Codec ISO Media File Format Binding, section 2.4).
 //
 // If the sample itself carries a sequence header OBU (as RAP samples normally do) it is
 // used; otherwise the provided sh is used, which may be nil only when an in-band sequence
@@ -100,7 +102,7 @@ func IsRAPSample(sample []byte, sh *SequenceHeader) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if !fi.ShowExistingFrame && fi.FrameType == FrameTypeKey {
+		if !fi.ShowExistingFrame && fi.FrameType == FrameTypeKey && fi.ShowFrame {
 			return true, nil
 		}
 	}
