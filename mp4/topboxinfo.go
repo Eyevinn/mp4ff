@@ -3,6 +3,7 @@ package mp4
 import (
 	"fmt"
 	"io"
+	"math"
 )
 
 // TopBoxInfo - information about a top-level box
@@ -30,6 +31,10 @@ func GetTopBoxInfoList(rs io.ReadSeeker, stopBoxType string) ([]TopBoxInfo, erro
 		}
 		if h.Name == stopBoxType {
 			break
+		}
+		if h.Size > math.MaxInt64-pos {
+			return nil, fmt.Errorf("box %q of size %d at offset %d extends beyond the largest file offset",
+				h.Name, h.Size, pos)
 		}
 		topBoxList = append(topBoxList, TopBoxInfo{h.Name, h.Size, pos})
 		nextBoxStart := pos + h.Size
